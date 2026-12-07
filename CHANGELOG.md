@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.11.7](https://github.com/zone-eu/zone-mta/compare/v3.11.6...v3.11.7) (2026-12-07)
+
+
+### Bug Fixes
+
+* Add new bounce rules ([#546](https://github.com/zone-eu/zone-mta/issues/546)) ([dbdd4ab](https://github.com/zone-eu/zone-mta/commit/dbdd4abd47774443553ac1448bfb2e4ef6b84f25))
+* bump deps ([#543](https://github.com/zone-eu/zone-mta/issues/543)) ([a3b3813](https://github.com/zone-eu/zone-mta/commit/a3b38138d434f10ed1d5cbb3ae7172ad94fd2192))
+
 ## [3.11.6](https://github.com/zone-eu/zone-mta/compare/v3.11.5...v3.11.6) (2026-11-17)
 
 
