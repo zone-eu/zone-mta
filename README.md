@@ -652,6 +652,7 @@ By default is called as `mail.files`.
 -   `_id`, `length`, `chunkSize`, `uploadDate`, `filename`, and `contentType` are GridFS-specific values
 -   `metadata`: contains email information
     -   `created`: when the email was added to the queue
+    -   `contentType`: `message/rfc822`. New uploads also write the top-level `contentType` for older ZoneMTA instances during a rolling upgrade.
     -   `data`:
         -   `id`: email queue ID
         -   `from`: email sender address

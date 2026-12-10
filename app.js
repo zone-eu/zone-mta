@@ -31,7 +31,7 @@ process.env.NODE_CONFIG_DIR = path.join(__dirname, '.', 'config');
 const config = require('@zone-eu/wild-config');
 
 if (process.env.NODE_CONFIG_ONLY === 'true') {
-    console.log(require('util').inspect(config, false, 22)); // eslint-disable-line
+    console.log(require('util').inspect(config, false, 22));
     return process.exit();
 }
 
@@ -44,7 +44,7 @@ log.level = config.log.level;
 // do not pass node args to children (--inspect, --max-old-space-size etc.)
 process.execArgv = [];
 
-const promClient = require('prom-client'); // eslint-disable-line no-unused-vars
+const promClient = require('prom-client');
 
 const SMTPProxy = require('./lib/receiver/smtp-proxy');
 const APIServer = require('./lib/api-server');
@@ -211,11 +211,7 @@ startSMTPInterfaces(err => {
 
 let forceStop = code => {
     log.info('Process', 'Force closing...');
-    try {
-        queue.db.close(() => false);
-    } catch (E) {
-        // ignore
-    }
+    queue.stop().catch(() => false);
     setTimeout(() => process.exit(code), 10);
     return;
 };
@@ -231,11 +227,7 @@ let stop = code => {
     let closed = 0;
     let checkClosed = () => {
         if (++closed === 2 + smtpInterfaces.length) {
-            if (queue.db) {
-                queue.db.close(() => process.exit(code));
-            } else {
-                process.exit(code);
-            }
+            process.exit(code);
         }
     };
 
@@ -272,9 +264,8 @@ let stop = code => {
         }
         queueServer.close(() => {
             log.info('QS', 'Service closed');
-            checkClosed();
+            queue.stop().then(checkClosed, checkClosed);
         });
-        queue.stop();
     };
     closeQueueServer();
 
