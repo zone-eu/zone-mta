@@ -40,6 +40,7 @@
         "punycode": "2.3.1",
         "restify": "12.1.0",
         "smtp-server": "3.21.11",
+        "socks": "2.8.11",
         "srs.js": "0.1.0",
         "undici": "8.14.1"
     },

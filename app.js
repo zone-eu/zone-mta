@@ -227,7 +227,8 @@ let stop = code => {
     let closed = 0;
     let checkClosed = () => {
         if (++closed === 2 + smtpInterfaces.length) {
-            process.exit(code);
+            const exit = () => process.exit(code);
+            queue.stop().then(exit, exit);
         }
     };
 
@@ -264,7 +265,7 @@ let stop = code => {
         }
         queueServer.close(() => {
             log.info('QS', 'Service closed');
-            queue.stop().then(checkClosed, checkClosed);
+            checkClosed();
         });
     };
     closeQueueServer();
