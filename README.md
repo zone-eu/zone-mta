@@ -20,7 +20,7 @@ There's also a web-based [administration interface](https://github.com/zone-eu/z
 ## Requirements
 
 1.  **Node.js** v16+ for running the app
-2.  **MongoDB** for storing messages in the queue
+2.  **MongoDB** 4.4 or newer for storing messages in the queue
 3.  **Redis** for locking and counters
 
 ## Quickstart
