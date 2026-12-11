@@ -34,7 +34,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         sender: databaseName,
         gridfs: false,
         users: 'mongodb://',
-        mongoOptions: { serverSelectionTimeoutMS: 3000 }
+        mongoOptions: { serverSelectionTimeoutMS: 3000, useNewUrlParser: true, useUnifiedTopology: true }
     });
     await assert.rejects(invoke(db, 'connect'));
     assert.equal(db.database, false);

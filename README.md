@@ -19,13 +19,13 @@ There's also a web-based [administration interface](https://github.com/zone-eu/z
 
 ## Requirements
 
-1.  **Node.js** v16+ for running the app
+1.  **Node.js** 22.19.0 or newer for running the app
 2.  **MongoDB** 4.4 or newer for storing messages in the queue
 3.  **Redis** for locking and counters
 
 ## Quickstart
 
-Assuming [Node.js](https://nodejs.org/en/download/package-manager/) (v16+), _MongoDB_ running on localhost and _git_. There must be nothing listening on ports 2525 (SMTP), 12080 (HTTP API) and 12081 (internal data channel). All these ports are configurable.
+Assuming [Node.js](https://nodejs.org/en/download/package-manager/) (22.19.0 or newer), _MongoDB_ running on localhost and _git_. There must be nothing listening on ports 2525 (SMTP), 12080 (HTTP API) and 12081 (internal data channel). All these ports are configurable.
 
 #### Create ZoneMTA application
 
