@@ -7,6 +7,7 @@ const config = require('@zone-eu/wild-config');
 const log = require('npmlog');
 const crypto = require('crypto');
 const { gelfCode, emitGelf } = require('../lib/log-gelf');
+const { exitAfterFlush, timeouts } = require('../lib/process-exit');
 const { logSmtpReject } = require('../lib/log-smtp');
 require('../lib/log-setup')(config);
 
@@ -24,6 +25,19 @@ const RemoteQueue = require('../lib/remote-queue');
 
 let currentInterface = argv.interfaceName;
 let logName = 'SMTP/' + currentInterface + '/' + process.pid;
+
+process.on('uncaughtException', err => {
+    log.error(logName, 'Uncaught exception, exiting. %s', err && err.stack ? err.stack : err);
+    emitGelf({
+        short_message: `${gelfCode('UNCAUGHT_EXCEPTION')} Uncaught exception`,
+        full_message: err && err.stack ? err.stack : undefined,
+        _logger: logName,
+        _interface: currentInterface,
+        _pid: process.pid,
+        _error: err && err.message
+    });
+    exitAfterFlush(1);
+});
 let clientId = argv.interfaceId || crypto.randomBytes(10).toString('hex');
 let smtpServer = false;
 let pendingSockets = new Set();
@@ -122,7 +136,7 @@ queueClient.connect(err => {
             _queue_port: config.queueServer && config.queueServer.port
         });
         log.error('SMTP/' + currentInterface + '/' + process.pid, err.message);
-        process.exit(1);
+        return exitAfterFlush(1);
     }
 
     queueClient.on('close', () => {
@@ -136,14 +150,14 @@ queueClient.connect(err => {
                 full_message: 'Queue server connection closed unexpectedly',
                 _error: 'Queue server connection closed unexpectedly'
             });
-            process.exit(1);
+            return exitAfterFlush(1);
         }
 
         // Shutting down already. The master only closes the queue server once this process
         // has exited, so it gave up waiting and force closed. Nothing can be reported back to
         // the queue any more, exit instead of lingering on as an orphan.
         log.info('SMTP/' + currentInterface + '/' + process.pid, 'Connection to Queue server closed, exiting');
-        process.exit(0);
+        exitAfterFlush(0);
     });
 
     queueClient.on('error', err => {
@@ -157,7 +171,7 @@ queueClient.connect(err => {
                 _pid: process.pid,
                 _error: err.message
             });
-            process.exit(1);
+            return exitAfterFlush(1);
         }
     });
 
@@ -190,7 +204,7 @@ queueClient.connect(err => {
                 _pid: process.pid,
                 _error: err.message
             });
-            return process.exit(1);
+            return exitAfterFlush(1);
         }
 
         plugins.handler.queue = queue;
@@ -210,7 +224,7 @@ queueClient.connect(err => {
                     _pid: process.pid,
                     _error: err.message
                 });
-                return process.exit(1);
+                return exitAfterFlush(1);
             }
             smtpServer = smtp;
         });
@@ -236,15 +250,21 @@ process.on('message', (m, socket) => {
         pendingSockets.clear();
 
         if (!smtpServer) {
-            return process.exit(0);
+            return exitAfterFlush(0);
         }
 
         log.info('SMTP/' + currentInterface + '/' + process.pid, 'Received shutdown from master, draining SMTP sessions');
+
+        // leave exitFlushTimeout for the exit flush before the master force closes
+        setTimeout(() => {
+            log.info('SMTP/' + currentInterface + '/' + process.pid, 'Shutdown timeout, exiting with SMTP sessions still open');
+            exitAfterFlush(0);
+        }, timeouts.drainTimeout).unref();
         // close() sets `closing` on the interface before draining, which makes it reject
         // new connections and new mail transactions on the sessions that are still open.
         return smtpServer.close(() => {
             log.info('SMTP/' + currentInterface + '/' + process.pid, 'Graceful shutdown, draining complete, exiting');
-            process.exit(0);
+            exitAfterFlush(0);
         });
     }
 
