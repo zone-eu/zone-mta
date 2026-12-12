@@ -36,6 +36,7 @@ All GELF short messages are prefixed with `<COMPONENT> [<CODE>]`, where
 | QUEUE_GC_FAILED | Garbage collection failed. |
 | QUEUE_INDEX_CREATE_FAILED | Failed to create MongoDB index. |
 | QUEUE_INIT_FAILED | Could not initialize sending queue. |
+| QUEUE_LOCK_RELEASE_FAILED | Failed to release locked deliveries of disconnected client. |
 | QUEUE_META_FAILED | Failed to store queue metadata. |
 | QUEUE_META_FETCH_FAILED | Failed to fetch delivery metadata. |
 | QUEUE_PUSH_FAILED | Failed to push message to queue. |
