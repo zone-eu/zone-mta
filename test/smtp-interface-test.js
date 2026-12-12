@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const SMTPInterface = require('../lib/smtp-interface');
 const plugins = require('../lib/plugins');
 const captureLogs = require('./fixtures/capture-logs');
+const { PassThrough } = require('stream');
 
 function createLogger(loggerEnabled) {
     let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', logger: loggerEnabled }, false);
@@ -242,4 +243,73 @@ test('SMTP setup installs the rejection logger when the transcript is disabled',
 
         smtpInterface.close(() => done());
     });
+});
+
+test('a client that hangs up mid-DATA unwinds the pipeline as a disconnect', (_t, finishTest) => {
+    let originalHandler = plugins.handler;
+    plugins.handler = { runHooks: (name, args, cb) => cb() };
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', logger: false }, false);
+    let stream = new PassThrough();
+    let session = { envelope: { rcptTo: [] } };
+    let source;
+    smtpInterface.maildrop = {
+        add: (envelope, sizeLimiter) => {
+            source = sizeLimiter;
+        }
+    };
+    try {
+        smtpInterface.handleMessage(stream, session, () => assert.ok(false, 'closed connections receive no response'));
+        let seen = [];
+        source.on('error', err => seen.push(err.name));
+        // What smtp-server does with the DATA stream when the connection closes mid-message.
+        stream.destroy(Object.assign(new Error('Connection closed before the message was received in full'), { code: 'ECONNECTION' }));
+        setImmediate(() => {
+            // The name, not a code: mail-drop logs a storage failure for anything whose name
+            // ends in "Error", and a client that hung up must not look like one.
+            assert.deepEqual(seen, ['ClientDisconnect']);
+            plugins.handler = originalHandler;
+            finishTest();
+        });
+    } catch (err) {
+        plugins.handler = originalHandler;
+        throw err;
+    }
+});
+
+test('a DATA stream destroyed during the hooks never opens a message pipeline', (_t, finishTest) => {
+    // smtp-server destroys the stream before onClose runs, so the flag alone can be late.
+    let originalHandler = plugins.handler;
+    let hooksDone;
+    plugins.handler = { runHooks: (name, args, cb) => { hooksDone = cb; } };
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder' }, false);
+    let stream = new PassThrough();
+    let session = { envelope: { rcptTo: [] } };
+    smtpInterface.maildrop = { add: () => assert.ok(false, 'must not store from a disconnected client') };
+    try {
+        smtpInterface.handleMessage(stream, session, () => assert.ok(false, 'closed connections receive no response'));
+        stream.destroy();
+        hooksDone();
+    } finally {
+        plugins.handler = originalHandler;
+    }
+    finishTest();
+});
+
+test('disconnect during DATA hooks never opens a message pipeline', (_t, finishTest) => {
+    let originalHandler = plugins.handler;
+    let hooksDone;
+    plugins.handler = { runHooks: (name, args, cb) => { hooksDone = cb; } };
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder' }, false);
+    let stream = new PassThrough();
+    let session = { envelope: { rcptTo: [] } };
+    smtpInterface.maildrop = { add: () => assert.ok(false, 'must not store from a disconnected client') };
+    try {
+        smtpInterface.handleMessage(stream, session, () => assert.ok(false, 'closed connections receive no response'));
+        session.connectionClosed = true;
+        hooksDone();
+        assert.equal(stream.destroyed, true);
+    } finally {
+        plugins.handler = originalHandler;
+    }
+    finishTest();
 });

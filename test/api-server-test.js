@@ -107,3 +107,51 @@ test('Send API does not expose internal queue errors', (_t, finishTest) => {
         }
     })();
 });
+
+test('Send API answers an intake refusal with a retryable 503', (_t, finishTest) => {
+    let originalHandler = plugins.handler;
+    let api = new APIServer();
+
+    api.setQueue({
+        seqIndex: {
+            get() {
+                return 'test-id';
+            }
+        }
+    });
+
+    plugins.handler = {
+        runHooks(name, args, callback) {
+            setImmediate(() => callback(null));
+        }
+    };
+
+    api.maildrop.add = (envelope, source, callback) => {
+        let err = new Error('Message transfer took too long, try again later');
+        err.name = 'IntakeTimeout';
+        err.responseCode = 451;
+        setImmediate(() => callback(err));
+    };
+
+    (async () => {
+        try {
+            let message = {
+                from: 'sender@example.com',
+                to: 'recipient@example.com',
+                subject: 'Test',
+                text: 'Message body'
+            };
+
+            for (let routeName of ['postsend', 'postsendraw']) {
+                let response = await invoke(api, routeName, message);
+                assert.equal(response.statusCode, 503);
+                assert.deepEqual(response.body, { error: 'Message transfer took too long, try again later' });
+            }
+        } catch (err) {
+            assert.ifError(err);
+        } finally {
+            plugins.handler = originalHandler;
+            finishTest();
+        }
+    })();
+});
