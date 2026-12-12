@@ -22,19 +22,19 @@ const gridfsPending = require('../lib/gridfs-pending');
 
 const GFS = 'mail';
 
+// The driver ignores a callback argument, so code that passes one would wait forever.
+function noCallback(args) {
+    assert.ok(!args.some(arg => typeof arg === 'function'), 'the MongoDB driver takes no callbacks');
+}
+
 // Enough of a Mongo collection to drive the marker paths, over plain arrays. Writes go into the
 // caller's call log, shared with the upload stream so the two can be ordered against each other.
 function fakeDb(state, calls) {
     let collection = name => {
         let key = name.slice(GFS.length + 1);
         return {
-            // The driver takes the options argument or leaves it out, and the marker code uses
-            // both forms: creating upserts, a heartbeat deliberately does not.
-            updateOne(query, update, opts, cb) {
-                if (typeof opts === 'function') {
-                    cb = opts;
-                    opts = {};
-                }
+            async updateOne(query, update, opts, ...rest) {
+                noCallback([opts, ...rest]);
                 calls.push({ op: 'updateOne', name });
                 let found = state[key].find(doc => String(doc._id) === String(query._id) && (!query.collecting || doc.collecting === undefined));
                 if (found) {
@@ -42,16 +42,16 @@ function fakeDb(state, calls) {
                 } else if (opts && opts.upsert) {
                     state[key].push(Object.assign({ _id: query._id }, update.$set));
                 }
-                let result = { matchedCount: found ? 1 : 0, upsertedCount: !found && opts && opts.upsert ? 1 : 0 };
-                return setImmediate(() => cb(null, result));
+                return { matchedCount: found ? 1 : 0, upsertedCount: !found && opts && opts.upsert ? 1 : 0 };
             },
-            deleteOne(query, cb) {
+            async deleteOne(query, ...rest) {
+                noCallback(rest);
                 calls.push({ op: 'deleteOne', name });
                 let index = state[key].findIndex(doc => String(doc._id) === String(query._id) && (!query.collecting || doc.collecting === undefined));
                 if (index >= 0) {
                     state[key].splice(index, 1);
                 }
-                return setImmediate(() => cb(null, { deletedCount: index >= 0 ? 1 : 0 }));
+                return { deletedCount: index >= 0 ? 1 : 0 };
             }
         };
     };
@@ -68,6 +68,8 @@ function fakeUpload(calls, options) {
         }
     });
     store.id = options.id || 'files-1';
+    // openMessageUploadStream wraps the files collection the upload writes through.
+    store.files = { insertOne: async () => {} };
     let destroy = store.destroy.bind(store);
     store.destroy = (...args) => {
         calls.push({ op: 'destroy', name: 'upload' });
@@ -145,6 +147,7 @@ test('upload records the marker as writing, against the upload id', (_t, finishT
         }
     });
     upload.id = 'files-42';
+    upload.files = { insertOne: async () => {} };
     let { queue } = makeQueue(state, upload);
 
     let source = new PassThrough();
@@ -165,7 +168,9 @@ test('upload fails and releases the handle when the marker cannot be written', (
     let { queue } = makeQueue(state, upload, calls);
     queue.mongodb = {
         collection: () => ({
-            updateOne: (query, update, opts, cb) => setImmediate(() => cb(new Error('mongo down')))
+            updateOne: async () => {
+                throw new Error('mongo down');
+            }
         })
     };
 

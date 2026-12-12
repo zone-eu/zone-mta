@@ -22,6 +22,11 @@ const gridfsPending = require('../lib/gridfs-pending');
 const GFS = 'mail';
 const MINUTE = 60 * 1000;
 
+// The driver ignores a callback argument, so code that passes one would wait forever.
+function noCallback(args) {
+    assert.ok(!args.some(arg => typeof arg === 'function'), 'the MongoDB driver takes no callbacks');
+}
+
 // Enough of a Mongo collection to drive the paths under test, over plain arrays.
 function fakeDb(state) {
     let calls = [];
@@ -60,44 +65,29 @@ function fakeDb(state) {
                     close: async () => true
                 };
             },
-            findOne(query, opts, cb) {
-                let found = rows().find(doc => match(doc, query)) || null;
-                if (typeof opts === 'function') {
-                    return setImmediate(() => opts(null, found));
-                }
-                if (typeof cb === 'function') {
-                    return setImmediate(() => cb(null, found));
-                }
-                return Promise.resolve(found);
+            async findOne(query, ...rest) {
+                noCallback(rest);
+                return rows().find(doc => match(doc, query)) || null;
             },
-            deleteMany(query, cb) {
+            async deleteMany(query, ...rest) {
+                noCallback(rest);
                 calls.push({ op: 'deleteMany', name, query });
                 let kept = rows().filter(doc => !match(doc, query));
                 let removed = rows().length - kept.length;
                 state[key] = kept;
-                if (typeof cb === 'function') {
-                    return setImmediate(() => cb(null, { deletedCount: removed }));
-                }
-                return Promise.resolve({ deletedCount: removed });
+                return { deletedCount: removed };
             },
-            deleteOne(query, cb) {
+            async deleteOne(query, ...rest) {
+                noCallback(rest);
                 calls.push({ op: 'deleteOne', name, query });
                 let index = rows().findIndex(doc => match(doc, query));
                 if (index >= 0) {
                     rows().splice(index, 1);
                 }
-                if (typeof cb === 'function') {
-                    return setImmediate(() => cb(null, { deletedCount: index >= 0 ? 1 : 0 }));
-                }
-                return Promise.resolve({ deletedCount: index >= 0 ? 1 : 0 });
+                return { deletedCount: index >= 0 ? 1 : 0 };
             },
-            // The driver takes the options argument or leaves it out, and the marker code uses
-            // both forms: creating upserts, a heartbeat deliberately does not.
-            updateOne(query, update, opts, cb) {
-                if (typeof opts === 'function') {
-                    cb = opts;
-                    opts = {};
-                }
+            async updateOne(query, update, opts, ...rest) {
+                noCallback([opts, ...rest]);
                 calls.push({ op: 'updateOne', name, query, update });
                 let found = rows().find(doc => match(doc, query));
                 if (found) {
@@ -107,16 +97,11 @@ function fakeDb(state) {
                     }
                 } else if (opts && opts.upsert) {
                     if (rows().some(doc => String(doc._id) === String(query._id))) {
-                        let err = Object.assign(new Error('duplicate key'), { code: 11000 });
-                        return cb ? setImmediate(() => cb(err)) : Promise.reject(err);
+                        throw Object.assign(new Error('duplicate key'), { code: 11000 });
                     }
                     rows().push(Object.assign({ _id: query._id }, update.$set));
                 }
-                let result = { matchedCount: found ? 1 : 0, upsertedCount: !found && opts && opts.upsert ? 1 : 0 };
-                if (typeof cb === 'function') {
-                    return setImmediate(() => cb(null, result));
-                }
-                return Promise.resolve(result);
+                return { matchedCount: found ? 1 : 0, upsertedCount: !found && opts && opts.upsert ? 1 : 0 };
             }
         };
     };
@@ -336,14 +321,13 @@ test('a delayed upload heartbeat cannot stop the heartbeat of a delete that took
     db.collection = name => {
         let result = collection(name);
         let updateOne = result.updateOne;
-        result.updateOne = (query, update, opts, cb) => {
-            if (typeof opts === 'function') {
+        result.updateOne = (query, update, opts) => {
+            if (!opts) {
                 // The server's response to an old heartbeat can arrive after this process
                 // has stopped it and started a different operation for the same files_id.
-                replies.push(opts);
-                return;
+                return new Promise(resolve => replies.push(resolve));
             }
-            return updateOne(query, update, opts, cb);
+            return updateOne(query, update, opts);
         };
         return result;
     };
@@ -353,13 +337,15 @@ test('a delayed upload heartbeat cannot stop the heartbeat of a delete that took
         timers.tick();
         gridfsPending.markPending(db, GFS, 'a', 'deleting', err => {
             assert.ifError(err);
-            replies[0](null, { matchedCount: 0 });
-            assert.equal(lost, 0);
-            timers.tick();
-            assert.equal(replies.length, 2, 'the new delete must still have a heartbeat');
-            gridfsPending.stopPending('a');
-            timers.restore();
-            finishTest();
+            replies[0]({ matchedCount: 0 });
+            setImmediate(() => {
+                assert.equal(lost, 0);
+                timers.tick();
+                assert.equal(replies.length, 2, 'the new delete must still have a heartbeat');
+                gridfsPending.stopPending('a');
+                timers.restore();
+                finishTest();
+            });
         });
     }, () => lost++);
 });
@@ -494,6 +480,8 @@ function fakeUpload(calls, id) {
         }
     });
     store.id = id || 'files-1';
+    // openMessageUploadStream wraps the files collection the upload writes through.
+    store.files = { insertOne: async () => {} };
     let destroy = store.destroy.bind(store);
     store.destroy = (...args) => {
         calls.push({ op: 'destroy', name: 'upload' });
@@ -535,7 +523,9 @@ test('upload fails and releases the handle when the marker cannot be written', (
     let { queue, calls } = makeQueue(state);
     queue.gridstore = { openUploadStream: () => fakeUpload(calls) };
     queue.mongodb.collection = () => ({
-        updateOne: (query, update, opts, cb) => setImmediate(() => cb(new Error('mongo down')))
+        updateOne: async () => {
+            throw new Error('mongo down');
+        }
     });
 
     let source = new PassThrough();
@@ -600,6 +590,7 @@ test('a failed upload keeps its marker, and the GC clears what it left behind', 
         }
     });
     upload.id = 'files-err';
+    upload.files = { insertOne: async () => {} };
     queue.gridstore = { openUploadStream: () => upload };
 
     let source = new PassThrough();
@@ -693,7 +684,9 @@ for (let operation of ['chunks', 'files']) {
         queue.mongodb.collection = name => {
             let result = collection(name);
             if (name === GFS + '.' + operation) {
-                result[operation === 'chunks' ? 'deleteMany' : 'deleteOne'] = (query, cb) => setImmediate(() => cb(failure));
+                result[operation === 'chunks' ? 'deleteMany' : 'deleteOne'] = async () => {
+                    throw failure;
+                };
             }
             return result;
         };

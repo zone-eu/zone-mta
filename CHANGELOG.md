@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.12.0](https://github.com/zone-eu/zone-mta/compare/v3.11.7...v3.12.0) (2026-12-11)
+
+
+### Features
+
+* **mongo-deps:** migrate to mongo client v7, bump deps ([#548](https://github.com/zone-eu/zone-mta/issues/548)) ([ac932b7](https://github.com/zone-eu/zone-mta/commit/ac932b735b15de7ea477faf24f45f4fca198258a))
+
+## [3.11.7](https://github.com/zone-eu/zone-mta/compare/v3.11.6...v3.11.7) (2026-12-07)
+
+
+### Bug Fixes
+
+* Add new bounce rules ([#546](https://github.com/zone-eu/zone-mta/issues/546)) ([dbdd4ab](https://github.com/zone-eu/zone-mta/commit/dbdd4abd47774443553ac1448bfb2e4ef6b84f25))
+* bump deps ([#543](https://github.com/zone-eu/zone-mta/issues/543)) ([a3b3813](https://github.com/zone-eu/zone-mta/commit/a3b38138d434f10ed1d5cbb3ae7172ad94fd2192))
+
+## [3.11.6](https://github.com/zone-eu/zone-mta/compare/v3.11.5...v3.11.6) (2026-11-17)
+
+
+### Bug Fixes
+
+* Fix POST upload, add Content-Length, add zone-mta version in http user agent ([#544](https://github.com/zone-eu/zone-mta/issues/544)) ([e55da7e](https://github.com/zone-eu/zone-mta/commit/e55da7e2926cffab5a3f01f6746e93caee1bcde2))
+
 ## [3.11.5](https://github.com/zone-eu/zone-mta/compare/v3.11.4...v3.11.5) (2026-10-27)
 
 
