@@ -498,6 +498,12 @@ curl -XDELETE http://localhost:8080/suppressionlist -H 'Content-Type: applicatio
 }'
 ```
 
+or with the ID in the query string
+
+```bash
+curl -XDELETE 'http://localhost:8080/suppressionlist?id=58da641f77ebe70b883bec2e'
+```
+
 With the result
 
 ```json
