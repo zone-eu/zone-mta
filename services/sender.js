@@ -9,6 +9,7 @@ const config = require('@zone-eu/wild-config');
 const log = require('npmlog');
 const bounces = require('../lib/bounces');
 const { gelfCode, emitGelf } = require('../lib/log-gelf');
+const { drainSenders } = require('../lib/child-shutdown');
 require('../lib/log-setup')(config);
 
 // initialize plugin system
@@ -84,30 +85,13 @@ process.on('message', m => {
     shuttingDown = true;
     closing = true;
 
-    let finish = () => {
-        log.info(logName, 'Graceful shutdown, draining complete, exiting');
-        process.exit(0);
-    };
-
-    if (!senders.size) {
-        return finish();
+    if (senders.size) {
+        log.info(logName, 'Received shutdown from master, draining %s sender(s)', senders.size);
     }
 
-    log.info(logName, 'Received shutdown from master, draining %s sender(s)', senders.size);
-
-    let remaining = senders.size;
-    let senderClosed = () => {
-        remaining -= 1;
-        if (remaining === 0) {
-            finish();
-        }
-    };
-    senders.forEach(sender => {
-        if (sender.closed) {
-            return senderClosed();
-        }
-        sender.once('closed', senderClosed);
-        closeSender(sender);
+    drainSenders(senders, closeSender, () => {
+        log.info(logName, 'Graceful shutdown, draining complete, exiting');
+        process.exit(0);
     });
 });
 
@@ -234,9 +218,21 @@ queueClient.connect(err => {
                     let sender = new Sender(clientId, ++zoneCounter, zone, sendCommand, queue, connectionPool);
                     senders.add(sender);
                     sender.once('error', err => {
-                        log.info(logName, 'Sender error. %s', err.message);
+                        if (closing) {
+                            return;
+                        }
                         closing = true;
-                        senders.forEach(sender => closeSender(sender));
+                        // the master respawns a child only when it exits
+                        log.error(logName, 'Sender error, exiting once the other senders finish. %s', err.message);
+                        emitGelf({
+                            short_message: `${gelfCode('SENDER_ERROR')} Sender error, exiting to be respawned`,
+                            full_message: err && err.stack ? err.stack : undefined,
+                            _logger: logName,
+                            _zone: zone && zone.name,
+                            _pid: process.pid,
+                            _error: err.message
+                        });
+                        drainSenders(senders, closeSender, () => process.exit(1));
                     });
                 }, Math.random() * 1500);
             }
