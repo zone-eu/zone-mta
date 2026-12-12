@@ -237,7 +237,7 @@ test('collector finishes a release with the deliveries it left behind', (_t, fin
         assert.equal(state.chunks.length, 0);
         assert.equal(state.pending.length, 0);
         let order = calls.filter(call => /^delete/.test(call.op)).map(entry => `${entry.op} ${entry.name}`);
-        assert.deepEqual(order, ['deleteMany deliveries', 'deleteOne mail.files', 'deleteMany mail.chunks', 'deleteOne mail.pending']);
+        assert.deepEqual(order, ['deleteOne mail.files', 'deleteMany deliveries', 'deleteMany mail.chunks', 'deleteOne mail.pending']);
         finishTest();
     }).catch(finishTest);
 });
