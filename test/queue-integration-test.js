@@ -133,6 +133,11 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getInfo', id), false);
         assert.equal(await invoke(queue, 'getMeta', id), false);
         assert.deepEqual(await suppressionRequest('DELETE', { id: suppressed.id }), { deleted: suppressed.id });
+        const { suppressed: byQuery } = await suppressionRequest('POST', { domain: 'example.org' });
+        const queryDelete = await fetch(url + '?id=' + byQuery.id, { method: 'DELETE' });
+        assert.deepEqual(await queryDelete.json(), { deleted: byQuery.id });
+        const repeatedDelete = await fetch(url + '?id=' + suppressed.id + '&id=' + suppressed.id, { method: 'DELETE' });
+        assert.deepEqual(await repeatedDelete.json(), { error: 'Only one entry ID can be deleted per request' });
         assert.deepEqual(await suppressionRequest('GET'), { suppressed: [] });
     });
 
