@@ -245,75 +245,53 @@ test('SMTP setup installs the rejection logger when the transcript is disabled',
     });
 });
 
-test('aborted message errors the size limiter so the pipeline unwinds', (_t, finishTest) => {
+test('a client that hangs up mid-DATA unwinds the pipeline as a disconnect', (_t, finishTest) => {
+    let originalHandler = plugins.handler;
+    plugins.handler = { runHooks: (name, args, cb) => cb() };
     let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', logger: false }, false);
-
     let stream = new PassThrough();
-    let sizeLimiter = new PassThrough();
-    let session = { incomingMessage: { stream, sizeLimiter } };
-
-    let seen = false;
-    sizeLimiter.once('error', err => {
-        seen = true;
-        // The name, not a code: mail-drop logs a storage failure for anything whose name ends
-        // in "Error", and a client that hung up must not look like one.
-        assert.equal(err.name, 'ClientDisconnect');
-        assert.equal(/Error$/.test(err.name), false);
-    });
-
-    smtpInterface.abortMessage(session);
-
-    assert.ok(seen);
-    assert.equal(session.incomingMessage, false);
-    finishTest();
+    let session = { envelope: { rcptTo: [] } };
+    let source;
+    smtpInterface.maildrop = {
+        add: (envelope, sizeLimiter) => {
+            source = sizeLimiter;
+        }
+    };
+    try {
+        smtpInterface.handleMessage(stream, session, () => assert.ok(false, 'closed connections receive no response'));
+        let seen = [];
+        source.on('error', err => seen.push(err.name));
+        // What smtp-server does with the DATA stream when the connection closes mid-message.
+        stream.destroy(Object.assign(new Error('Connection closed before the message was received in full'), { code: 'ECONNECTION' }));
+        setImmediate(() => {
+            // The name, not a code: mail-drop logs a storage failure for anything whose name
+            // ends in "Error", and a client that hung up must not look like one.
+            assert.deepEqual(seen, ['ClientDisconnect']);
+            plugins.handler = originalHandler;
+            finishTest();
+        });
+    } catch (err) {
+        plugins.handler = originalHandler;
+        throw err;
+    }
 });
 
-test('a message that finished DATA is left alone', (_t, finishTest) => {
-    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', logger: false }, false);
-
+test('a DATA stream destroyed during the hooks never opens a message pipeline', (_t, finishTest) => {
+    // smtp-server destroys the stream before onClose runs, so the flag alone can be late.
+    let originalHandler = plugins.handler;
+    let hooksDone;
+    plugins.handler = { runHooks: (name, args, cb) => { hooksDone = cb; } };
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder' }, false);
     let stream = new PassThrough();
-    let sizeLimiter = new PassThrough();
-    let session = { incomingMessage: { stream, sizeLimiter } };
-
-    // The terminating dot ends the DATA stream, so the message is whole even though the
-    // connection is closing.
-    stream.end();
-
-    let seen = false;
-    sizeLimiter.once('error', () => {
-        seen = true;
-    });
-
-    smtpInterface.abortMessage(session);
-
-    assert.ok(!seen);
-    finishTest();
-});
-
-test('closing a connection with no message in flight does nothing', (_t, finishTest) => {
-    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', logger: false }, false);
-
-    assert.doesNotThrow(() => smtpInterface.abortMessage({}));
-    assert.doesNotThrow(() => smtpInterface.abortMessage({ incomingMessage: false }));
-    finishTest();
-});
-
-test('an aborted message is torn down once, not on every close', (_t, finishTest) => {
-    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', logger: false }, false);
-
-    let stream = new PassThrough();
-    let sizeLimiter = new PassThrough();
-    let session = { incomingMessage: { stream, sizeLimiter } };
-
-    let errors = 0;
-    sizeLimiter.on('error', () => {
-        errors++;
-    });
-
-    smtpInterface.abortMessage(session);
-    smtpInterface.abortMessage(session);
-
-    assert.equal(errors, 1);
+    let session = { envelope: { rcptTo: [] } };
+    smtpInterface.maildrop = { add: () => assert.ok(false, 'must not store from a disconnected client') };
+    try {
+        smtpInterface.handleMessage(stream, session, () => assert.ok(false, 'closed connections receive no response'));
+        stream.destroy();
+        hooksDone();
+    } finally {
+        plugins.handler = originalHandler;
+    }
     finishTest();
 });
 
@@ -330,7 +308,6 @@ test('disconnect during DATA hooks never opens a message pipeline', (_t, finishT
         session.connectionClosed = true;
         hooksDone();
         assert.equal(stream.destroyed, true);
-        assert.equal(session.incomingMessage, undefined);
     } finally {
         plugins.handler = originalHandler;
     }
