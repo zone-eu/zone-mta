@@ -52,6 +52,13 @@ function fakeDb(state, calls) {
                     state[key].splice(index, 1);
                 }
                 return { deletedCount: index >= 0 ? 1 : 0 };
+            },
+            async deleteMany(query, ...rest) {
+                noCallback(rest);
+                calls.push({ op: 'deleteMany', name });
+                let rows = state[key] || [];
+                state[key] = rows.filter(doc => String(doc.files_id) !== String(query.files_id));
+                return { deletedCount: rows.length - state[key].length };
             }
         };
     };
@@ -70,6 +77,7 @@ function fakeUpload(calls, options) {
     store.id = options.id || 'files-1';
     // openMessageUploadStream wraps the files collection the upload writes through.
     store.files = { insertOne: async () => {} };
+    store.chunks = { insertOne: async () => {} };
     let destroy = store.destroy.bind(store);
     store.destroy = (...args) => {
         calls.push({ op: 'destroy', name: 'upload' });
@@ -148,6 +156,7 @@ test('upload records the marker as writing, against the upload id', (_t, finishT
     });
     upload.id = 'files-42';
     upload.files = { insertOne: async () => {} };
+    upload.chunks = { insertOne: async () => {} };
     let { queue } = makeQueue(state, upload);
 
     let source = new PassThrough();
@@ -189,9 +198,7 @@ test('upload fails and releases the handle when the marker cannot be written', (
     });
 });
 
-test('a failed upload keeps its marker for the collector to find', (_t, finishTest) => {
-    // Chunks may already be written and no files document will ever name them, so clearing the
-    // marker here would hide exactly what the collector is looking for.
+test('a failed SMTP chunk write is taken apart here', (_t, finishTest) => {
     let state = { pending: [] };
     let upload = fakeUpload([], { writeError: new Error('disk full') });
     let { queue } = makeQueue(state, upload);
@@ -201,15 +208,16 @@ test('a failed upload keeps its marker for the collector to find', (_t, finishTe
 
     queue.store('msg-err', source, err => {
         assert.equal(err.message, 'disk full');
-        assert.deepEqual(state.pending.map(row => row._id), ['files-1']);
+        assert.equal(state.pending.length, 0);
         finishTest();
     });
 });
 
 test('a client that hangs up is an outcome, not a storage failure', (_t, finishTest) => {
     let state = { pending: [] };
-    let upload = fakeUpload([]);
-    let { queue } = makeQueue(state, upload);
+    let calls = [];
+    let upload = fakeUpload(calls);
+    let { queue } = makeQueue(state, upload, calls);
     let logged = captureLog();
 
     let source = new PassThrough();
@@ -222,8 +230,11 @@ test('a client that hangs up is an outcome, not a storage failure', (_t, finishT
         assert.equal(logged.entries.filter(entry => entry.level === 'error').length, 0);
         assert.ok(logged.entries.some(entry => entry.args.indexOf('%s ABORTED %s') >= 0));
 
-        // The message is still handed to the master to remove, marker and chunks with it.
-        assert.deepEqual(queue.removed, [{ cmd: 'REMOVE', id: 'msg-4' }]);
+        // It hung up before its marker was acknowledged, so nothing reached the upload and only
+        // the marker is removed, here rather than through the master.
+        assert.deepEqual(queue.removed, []);
+        assert.ok(!calls.some(entry => entry.op === 'write' || entry.op === 'deleteMany'));
+        assert.equal(state.pending.length, 0);
         finishTest();
     });
 
@@ -334,11 +345,19 @@ test('a claimed SMTP upload cannot report storage success', (_t, finishTest) => 
     });
 });
 
-test('source failure still returns when partial SMTP upload cleanup also fails', (_t, finishTest) => {
+test('source failure still returns when deleting the refused SMTP chunks fails', (_t, finishTest) => {
     let state = { pending: [] };
     let upload = fakeUpload([]);
-    upload.end = () => setImmediate(() => upload.emit('error', new Error('storage failed')));
     let { queue } = makeQueue(state, upload);
+    let collection = queue.mongodb.collection;
+    queue.mongodb.collection = name =>
+        name === GFS + '.chunks'
+            ? {
+                  deleteMany: async () => {
+                      throw new Error('storage failed');
+                  }
+              }
+            : collection(name);
     let source = new PassThrough();
     let failure = Object.assign(new Error('client went away'), { name: 'ClientDisconnect' });
     let timeout = setTimeout(() => finishTest(new Error('store callback never returned')), 1000);
@@ -346,34 +365,31 @@ test('source failure still returns when partial SMTP upload cleanup also fails',
         clearTimeout(timeout);
         assert.equal(err, failure);
         assert.equal(state.pending.length, 1);
+        assert.equal(state.pending[0].state, 'deleting');
         finishTest();
     });
     setImmediate(() => source.emit('error', failure));
 });
 
-for (let minutes of [1, 20]) {
-    test('queueing a ' + minutes + ' minute old SMTP upload ends its heartbeat and protects its body', (_t, finishTest) => {
-        let filesId = ObjectId.createFromTime(Math.floor((Date.now() - minutes * 60 * 1000) / 1000));
-        let state = { pending: [] };
-        let calls = [];
-        let upload = fakeUpload(calls, { id: filesId });
-        let { queue } = makeQueue(state, upload, calls);
-        let timers = captureTimers();
-        let source = new PassThrough();
-        source.end('body');
-        queue.store('queued', source, err => {
+test('queueing an SMTP upload removes its marker and ends its heartbeat', (_t, finishTest) => {
+    let filesId = new ObjectId();
+    let state = { pending: [] };
+    let calls = [];
+    let upload = fakeUpload(calls, { id: filesId });
+    let { queue } = makeQueue(state, upload, calls);
+    let timers = captureTimers();
+    let source = new PassThrough();
+    source.end('body');
+    queue.store('queued', source, err => {
+        assert.ifError(err);
+        queue.clearPending(filesId, err => {
             assert.ifError(err);
-            queue.completePending(filesId, err => {
-                assert.ifError(err);
-                // Ordinary uploads release the marker. Slow uploads retain it so the
-                // coarse GC uses the body's creation time as well as its newer delivery.
-                assert.equal(state.pending.length, minutes > 10 ? 1 : 0);
-                let updates = calls.filter(call => call.op === 'updateOne').length;
-                timers.tick();
-                assert.equal(calls.filter(call => call.op === 'updateOne').length, updates);
-                timers.restore();
-                finishTest();
-            });
+            assert.equal(state.pending.length, 0);
+            let updates = calls.filter(call => call.op === 'updateOne').length;
+            timers.tick();
+            assert.equal(calls.filter(call => call.op === 'updateOne').length, updates);
+            timers.restore();
+            finishTest();
         });
     });
-}
+});

@@ -58,6 +58,10 @@ module.exports = {
         // remove messages from queue if not delivered or bounced before maxQueueTime
         maxQueueTime: 30 * 24 * 3600 * 1000,
 
+        // refuse a message (451 on SMTP, 503 on HTTP) if it takes longer than this from
+        // the start of its upload to the answer, GC keeps a grace of at least twice this
+        maxIntakeTime: 5 * 60 * 1000,
+
         // log every poll query from queue
         logQueuePolling: false
     },

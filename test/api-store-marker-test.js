@@ -89,3 +89,18 @@ test('store endpoint leaves a failed upload marker for collection', (_t, finishT
         }
     }, () => finishTest());
 });
+
+test('store endpoint answers an intake refusal with a retryable 503', (_t, finishTest) => {
+    let handler = storeRoute({
+        store(id, source, cb) {
+            let err = new Error('Message transfer took too long, try again later');
+            err.name = 'IntakeTimeout';
+            cb(err);
+        }
+    });
+    let response;
+    handler({ params: { id: 'message-id' } }, { json: (...args) => { response = args; } }, () => {
+        assert.deepEqual(response, [503, { error: 'Message transfer took too long, try again later' }]);
+        finishTest();
+    });
+});
