@@ -265,7 +265,8 @@ test('Sender.sendBounceMessage() waits for the queue acknowledgement', () => {
         from: 'sender@example.com',
         recipient: 'recipient@example.com',
         headers: new Headers([]),
-        account: {}
+        account: {},
+        zoneAddress: { address: '192.0.2.1', name: 'mta.example.com' }
     };
     let callbackCalled = false;
     sender.sendBounceMessage(delivery, { category: 'recipient' }, '550 rejected', () => {
