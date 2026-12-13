@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const net = require('node:net');
 
 const SMTPInterface = require('../lib/smtp-interface');
 const plugins = require('../lib/plugins');
@@ -242,4 +243,88 @@ test('SMTP setup installs the rejection logger when the transcript is disabled',
 
         smtpInterface.close(() => done());
     });
+});
+
+// Sends a message far larger than the socket buffers, so the server has to keep reading after the analyzer acts
+async function sendLargeMessage(t, maildrop) {
+    let originalHandler = plugins.handler;
+    plugins.handler = {
+        runHooks(name, args, callback) {
+            setImmediate(callback);
+        }
+    };
+    t.after(() => {
+        plugins.handler = originalHandler;
+    });
+
+    let smtpInterface = new SMTPInterface(
+        'feeder',
+        { name: 'feeder', hostname: 'localhost', logger: false, authentication: false, starttls: false, secure: false, maxSize: 100 * 1024 * 1024 },
+        false
+    );
+    smtpInterface.maildrop = maildrop;
+
+    await new Promise((resolve, reject) => smtpInterface.setup(err => (err ? reject(err) : resolve())));
+    smtpInterface.sendCommand = (command, callback) => setImmediate(() => callback(null, 'envelope-id'));
+    await new Promise(resolve => smtpInterface.server.listen(0, '127.0.0.1', resolve));
+
+    let socket = net.connect(smtpInterface.server.server.address().port, '127.0.0.1');
+    let timeout;
+    t.after(() => {
+        clearTimeout(timeout);
+        socket.destroy();
+        smtpInterface.server.close();
+    });
+
+    let received = '';
+    let deadline = new Promise((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('No reply: ' + received.trim().split('\r\n').slice(-3).join(' | '))), 5000);
+    });
+    let waitFor = pattern => {
+        let wait = new Promise(resolve => {
+            let check = () => (pattern.test(received) ? resolve() : socket.once('data', () => setImmediate(check)));
+            check();
+        });
+        return Promise.race([wait, deadline]);
+    };
+    socket.on('data', chunk => {
+        received += chunk;
+    });
+
+    await waitFor(/^220 /);
+    socket.write('EHLO client.example.com\r\nMAIL FROM:<sender@example.com>\r\nRCPT TO:<rcpt@example.net>\r\nDATA\r\n');
+    await waitFor(/\r\n354 /);
+    let message = 'Subject: test\r\n\r\n' + ('x'.repeat(998) + '\r\n').repeat(8 * 1024);
+    socket.write(message + '.\r\n');
+
+    return { message, waitFor };
+}
+
+test('A scan that fails mid-DATA under a defer policy answers 4xx once the client reaches the dot', async t => {
+    let { waitFor } = await sendLargeMessage(t, {
+        add(envelope, source, callback) {
+            source.once('error', err => callback(err));
+            source.once('data', () => {
+                let err = new Error('Server temporarily unavailable, please try again later');
+                err.name = 'SMTPResponse';
+                err.responseCode = 450;
+                source.emit('error', err);
+            });
+        }
+    });
+    await waitFor(/\r\n450 /);
+});
+
+test('A scan that fails mid-DATA under a pass policy stores the whole message', async t => {
+    let stored = [];
+    let { message, waitFor } = await sendLargeMessage(t, {
+        add(envelope, source, callback) {
+            // the scan gives up after the first chunk and the rest goes on to the store unscanned
+            source.on('data', chunk => stored.push(chunk));
+            source.once('error', err => callback(err));
+            source.once('end', () => callback(null, 'Message queued as envelope-id'));
+        }
+    });
+    await waitFor(/\r\n250 Message queued as envelope-id/);
+    assert.strictEqual(Buffer.concat(stored).toString(), message);
 });
