@@ -89,7 +89,8 @@ module.exports = {
 
         // If authentication is enabled (config.smtpInterfaces.feeder.authentication is true) then make a HTTP
         // request with Authorization:Basic header to the specified URL. If it succeeds (HTTP response code 200),
-        // the the user is considered as authenticated
+        // the the user is considered as authenticated. A 4xx response rejects the credentials (535), no response
+        // or a 5xx response fails the attempt as temporary (454)
         'core/http-auth': {
             enabled: false, // 'receiver'
             url: 'http://localhost:12080/test-auth'
