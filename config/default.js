@@ -239,6 +239,10 @@ module.exports = {
             // max message size in bytes
             maxSize: 30 * 1024 * 1024, // 30 MB
 
+            // an oversized message is still read to the end so the client gets the 552,
+            // but past maxSize times this factor the connection is closed
+            maxSizeDrainFactor: 2,
+
             // bind to localhost only
             host: '127.0.0.1',
 

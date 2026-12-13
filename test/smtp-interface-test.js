@@ -245,8 +245,8 @@ test('SMTP setup installs the rejection logger when the transcript is disabled',
     });
 });
 
-// Sends a message far larger than the socket buffers, so the server has to keep reading after the analyzer acts
-async function sendLargeMessage(t, maildrop) {
+// Opens an SMTP session over a real socket and goes as far as the 354
+async function openDataSession(t, maildrop, maxSize) {
     let originalHandler = plugins.handler;
     plugins.handler = {
         runHooks(name, args, callback) {
@@ -259,7 +259,7 @@ async function sendLargeMessage(t, maildrop) {
 
     let smtpInterface = new SMTPInterface(
         'feeder',
-        { name: 'feeder', hostname: 'localhost', logger: false, authentication: false, starttls: false, secure: false, maxSize: 100 * 1024 * 1024 },
+        { name: 'feeder', hostname: 'localhost', logger: false, authentication: false, starttls: false, secure: false, maxSize },
         false
     );
     smtpInterface.maildrop = maildrop;
@@ -280,23 +280,37 @@ async function sendLargeMessage(t, maildrop) {
     let deadline = new Promise((resolve, reject) => {
         timeout = setTimeout(() => reject(new Error('No reply: ' + received.trim().split('\r\n').slice(-3).join(' | '))), 5000);
     });
-    let waitFor = pattern => {
-        let wait = new Promise(resolve => {
-            let check = () => (pattern.test(received) ? resolve() : socket.once('data', () => setImmediate(check)));
-            check();
-        });
-        return Promise.race([wait, deadline]);
-    };
+    let within = promise => Promise.race([promise, deadline]);
+    let waitFor = pattern =>
+        within(
+            new Promise(resolve => {
+                let check = () => (pattern.test(received) ? resolve() : socket.once('data', () => setImmediate(check)));
+                check();
+            })
+        );
+    let closed = new Promise(resolve => socket.once('close', resolve));
     socket.on('data', chunk => {
         received += chunk;
     });
+    // the server may close while the client is still writing
+    socket.on('error', () => false);
 
     await waitFor(/^220 /);
     socket.write('EHLO client.example.com\r\nMAIL FROM:<sender@example.com>\r\nRCPT TO:<rcpt@example.net>\r\nDATA\r\n');
     await waitFor(/\r\n354 /);
-    let message = 'Subject: test\r\n\r\n' + ('x'.repeat(998) + '\r\n').repeat(8 * 1024);
-    socket.write(message + '.\r\n');
 
+    return { socket, waitFor, within, closed, received: () => received };
+}
+
+function messageOfSize(lines) {
+    return 'Subject: test\r\n\r\n' + ('x'.repeat(998) + '\r\n').repeat(lines);
+}
+
+// Sends a message far larger than the socket buffers, so the server has to keep reading after the analyzer acts
+async function sendLargeMessage(t, maildrop) {
+    let { socket, waitFor } = await openDataSession(t, maildrop, 100 * 1024 * 1024);
+    let message = messageOfSize(8 * 1024);
+    socket.write(message + '.\r\n');
     return { message, waitFor };
 }
 
@@ -327,4 +341,49 @@ test('A scan that fails mid-DATA under a pass policy stores the whole message', 
     });
     await waitFor(/\r\n250 Message queued as envelope-id/);
     assert.strictEqual(Buffer.concat(stored).toString(), message);
+});
+
+test('An oversized message stops the analyzers at the limit and is answered with 552 at the dot', async t => {
+    let failed;
+    let failure = new Promise(resolve => {
+        failed = resolve;
+    });
+    let { socket, waitFor, within } = await openDataSession(
+        t,
+        {
+            add(envelope, source, callback) {
+                source.resume();
+                source.once('error', err => {
+                    failed(err);
+                    callback(err);
+                });
+            }
+        },
+        1024 * 1024
+    );
+
+    // past the limit but within the drain limit, and without the dot yet
+    socket.write(messageOfSize(1536));
+    let err = await within(failure);
+    assert.strictEqual(err.responseCode, 552);
+
+    socket.write('.\r\n');
+    await waitFor(/\r\n552 /);
+});
+
+test('An oversized message past the drain limit closes the connection', async t => {
+    let { socket, within, closed, received } = await openDataSession(
+        t,
+        {
+            add(envelope, source, callback) {
+                source.resume();
+                source.once('error', err => callback(err));
+            }
+        },
+        1024 * 1024
+    );
+
+    socket.write(messageOfSize(3 * 1024));
+    await within(closed);
+    assert.ok(!/\r\n(552|421) /.test(received()));
 });

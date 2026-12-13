@@ -97,6 +97,7 @@ function runDrop(analyzers, maxSize, failLater, done) {
         let stream = new PassThrough();
         let sizeLimiter = new SizeLimiter({ maxSize });
         stream.on('error', err => sizeLimiter.emit('error', err));
+        sizeLimiter.on('error', () => stream.resume());
         stream.pipe(sizeLimiter);
 
         new MailDrop(createQueue()).add({ id: 'test', from: 'sender@example.com', to: ['recipient@example.com'] }, sizeLimiter, err => {
