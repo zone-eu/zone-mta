@@ -58,6 +58,10 @@ module.exports = {
         // let any instance retry a deferred delivery instead of only the one that deferred it,
         // so the retry may go out from another instance's IP addresses. A zone can set its own
         retryFromAnyInstance: false,
+        // attempts a delivery gets on one instance before it is released to any instance, as
+        // greylisting expects retries from the same address; a greylisting response never
+        // releases it. An instance that takes back a delivery it released tries another address
+        retryFromAnyInstanceAfter: 3,
 
         // remove messages from queue if not delivered or bounced before maxQueueTime
         maxQueueTime: 30 * 24 * 3600 * 1000,
@@ -425,6 +429,7 @@ module.exports = {
 
             // Let any instance retry a deferred delivery of this zone, overrides queue.retryFromAnyInstance
             // retryFromAnyInstance: true,
+            // retryFromAnyInstanceAfter: 3,
 
             // Throttling applies per connection in a process
             // throttling: '100 messages/second', // max messages per minute, hour or second

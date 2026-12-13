@@ -147,22 +147,47 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     });
 
     await t.test('A deferred delivery stays with its instance unless any instance may retry it', async () => {
-        const deferredAssignment = async (zoneConfig, globalValue) => {
+        // defers a delivery once per response and returns the row after each deferral
+        const deferAll = async (zoneConfig, globalValue, responses) => {
             config.queue.retryFromAnyInstance = globalValue;
             const zone = new SendingZone('anyretry', zoneConfig, false, queue);
             const id = 'anyretry' + randomUUID().replace(/-/g, '');
             await deliveries.insertOne({ id, seq: '001', sendingZone: 'anyretry', locked: true, assigned: options.instanceId });
-            await invoke(zone, 'deferDelivery', { id, seq: '001' }, 60000, { response: '451 4.7.1 Try again later' });
-            const row = await deliveries.findOne({ id });
+            const rows = [];
+            for (const response of responses) {
+                const delivery = await deliveries.findOne({ id });
+                await invoke(zone, 'deferDelivery', delivery, 60000, { response: '451 4.7.1 Try again later', address: '192.0.2.1', ...response });
+                rows.push(await deliveries.findOne({ id }));
+            }
             await deliveries.deleteOne({ id });
-            assert.equal(row.locked, false);
-            return row.assigned;
+            return rows;
         };
+        const assignedAfterOne = async (zoneConfig, globalValue) => (await deferAll({ retryFromAnyInstanceAfter: 1, ...zoneConfig }, globalValue, [{}]))[0].assigned;
+
         try {
-            assert.equal(await deferredAssignment({}, false), options.instanceId);
-            assert.equal(await deferredAssignment({}, true), 'no');
-            assert.equal(await deferredAssignment({ retryFromAnyInstance: true }, false), 'no');
-            assert.equal(await deferredAssignment({ retryFromAnyInstance: false }, true), options.instanceId);
+            assert.equal(await assignedAfterOne({}, false), options.instanceId);
+            assert.equal(await assignedAfterOne({}, true), 'no');
+            assert.equal(await assignedAfterOne({ retryFromAnyInstance: true }, false), 'no');
+            assert.equal(await assignedAfterOne({ retryFromAnyInstance: false }, true), options.instanceId);
+
+            // released only on the third attempt from this instance, and never on greylisting
+            const rows = await deferAll({ retryFromAnyInstance: true, retryFromAnyInstanceAfter: 3 }, false, [
+                {},
+                { category: 'greylist' },
+                {},
+                {}
+            ]);
+            assert.deepEqual(
+                rows.map(row => [row.assigned, row._deferred.instanceAttempts]),
+                [
+                    [options.instanceId, 1],
+                    [options.instanceId, 1],
+                    [options.instanceId, 2],
+                    ['no', 0]
+                ]
+            );
+            assert.equal(rows[3].locked, false);
+            assert.deepEqual(rows[3]._deferred.releasedFrom, { instanceId: options.instanceId, address: '192.0.2.1' });
         } finally {
             config.queue.retryFromAnyInstance = false;
         }
