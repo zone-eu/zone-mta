@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
+const log = require('npmlog');
 const { SendingZone } = require('../lib/sending-zone');
 
 test('#speedometer spaces sequential deliveries evenly', () => {
@@ -46,4 +47,27 @@ test('#speedometer spaces sequential deliveries evenly', () => {
 
     let gaps = releases.slice(1).map((release, i) => release - releases[i]);
     assert.deepEqual(gaps, [101, 101, 101, 101, 101, 101]);
+});
+
+test('A zone warns when its maxQueueTime ends before its retry schedule does', () => {
+    let warnings = [];
+    let originalWarn = log.warn;
+    log.warn = (...args) => warnings.push(args);
+    try {
+        let deferTimes = [5 * 60 * 1000];
+        [
+            ['short', { maxQueueTime: 60 * 1000, deferTimes }, {}],
+            ['long', { maxQueueTime: 60 * 60 * 1000, deferTimes }, {}],
+            ['disabled', { maxQueueTime: 0, deferTimes }, {}],
+            // a child process has no queue and leaves the warning to the master
+            ['child', { maxQueueTime: 60 * 1000, deferTimes }, false]
+        ].forEach(([name, zone, queue]) => new SendingZone(name, zone, false, queue));
+    } finally {
+        log.warn = originalWarn;
+    }
+
+    assert.deepEqual(
+        warnings.map(args => args[2]),
+        ['short']
+    );
 });

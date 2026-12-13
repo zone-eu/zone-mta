@@ -55,7 +55,17 @@ module.exports = {
         // default zone for any other mail not specified by zone
         defaultZone: 'default',
 
-        // remove messages from queue if not delivered or bounced before maxQueueTime
+        // one entry per retry of a deferred delivery: how long to wait before it, in milliseconds.
+        // The number of entries is the number of retries, and their sum is how long a delivery is
+        // retried before it is bounced, about 48 hours here. A zone can set its own deferTimes
+        deferTimes: [
+            5 /* 5 */, 7 /* 12 */, 8 /* 20 */, 25 /* 45 */, 75 /* 2h */, 120 /* 4h */, 240 /* 8h */, 240 /* 12h */, 240 /* 16h */, 240 /* 20h */, 240 /* 24h */,
+            240 /* 28h */, 240 /* 32h */, 240 /* 36h */, 240 /* 40h */, 240 /* 44h */, 240 /* 48h */
+        ].map(v => v * 60 * 1000),
+
+        // remove messages from queue if not delivered or bounced before maxQueueTime. Keep it
+        // longer than deferTimes adds up to, or a delivery expires before its last retry.
+        // A zone can set its own maxQueueTime, 0 disables expiry
         maxQueueTime: 30 * 24 * 3600 * 1000,
 
         // log every poll query from queue
@@ -418,6 +428,12 @@ module.exports = {
             // Local IP addresses from the pool are randomly distributed between
             // the connections.
             connections: 10,
+
+            // Retry schedule and queue lifetime for this zone instead of queue.deferTimes and
+            // queue.maxQueueTime. Each deferTimes entry is one retry, so this schedule retries 4
+            // times over 2h45m and then bounces; maxQueueTime 0 disables expiry
+            // deferTimes: [5 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000, 2 * 3600 * 1000],
+            // maxQueueTime: 24 * 3600 * 1000,
 
             // Throttling applies per connection in a process
             // throttling: '100 messages/second', // max messages per minute, hour or second
