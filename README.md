@@ -177,6 +177,14 @@ ZoneMTA tries to guess the reason behind rejecting a message – maybe the messa
 
 If the message hard bounces (or after too many retries for soft bounces) a bounce notification is POSTed to an URL. You can also define that a bounce response is sent to the sender email address. See more [here](https://github.com/zone-eu/zone-mta/wiki/Receiving-bounce-notifications)
 
+### Queue lifetime
+
+A deferred delivery is retried on the schedule in `queue.deferTimes`. Each entry is the wait before one retry, so the number of entries is the number of retries and their sum is how long a delivery is retried before it is bounced, about 48 hours by default. This is the normal path: a delivery is either accepted by the MX or bounced once its schedule runs out.
+
+`queue.maxQueueTime`, 30 days by default, is the safety net for deliveries that never get that far, for example in a zone without a working sender. The garbage collector bounces and removes any delivery queued longer than that. Keep it longer than the `deferTimes` schedule, otherwise deliveries expire before their last retry; ZoneMTA warns about such a zone at startup. A `maxQueueTime` of `0` disables expiry, globally or for one zone.
+
+Both are global settings under `queue`, and each Sending Zone can override either of them with the same key in its own section, `deferTimes` or `maxQueueTime`. A plugin can also set `deferTimes` on a delivery in the `sender:fetch` or `sender:responseError` hook, for example per recipient domain or per error; that schedule is used instead of the zone's.
+
 ### Blacklist back-off
 
 If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for that MX for the next 6 hours and message is retried from a different IP. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
