@@ -18,6 +18,7 @@ const MailQueue = require('../lib/mail-queue');
 const RemoteQueue = require('../lib/remote-queue');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
+const { SendingZone } = require('../lib/sending-zone');
 
 const hasTestServices = process.env.APPCONF_dbs_mongo && process.env.APPCONF_dbs_redis;
 const invoke = (obj, method, ...args) => promisify(obj[method]).call(obj, ...args);
@@ -143,6 +144,28 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getDelivery', 'expired', '001'), false);
         assert.equal(await invoke(queue, 'getMeta', 'expired'), false);
         assert.equal(await queue.mongodb.collection(options.gfs + '.chunks').countDocuments(), 0);
+    });
+
+    await t.test('A deferred delivery stays with its instance unless any instance may retry it', async () => {
+        const deferredAssignment = async (zoneConfig, globalValue) => {
+            config.queue.retryFromAnyInstance = globalValue;
+            const zone = new SendingZone('anyretry', zoneConfig, false, queue);
+            const id = 'anyretry' + randomUUID().replace(/-/g, '');
+            await deliveries.insertOne({ id, seq: '001', sendingZone: 'anyretry', locked: true, assigned: options.instanceId });
+            await invoke(zone, 'deferDelivery', { id, seq: '001' }, 60000, { response: '451 4.7.1 Try again later' });
+            const row = await deliveries.findOne({ id });
+            await deliveries.deleteOne({ id });
+            assert.equal(row.locked, false);
+            return row.assigned;
+        };
+        try {
+            assert.equal(await deferredAssignment({}, false), options.instanceId);
+            assert.equal(await deferredAssignment({}, true), 'no');
+            assert.equal(await deferredAssignment({ retryFromAnyInstance: true }, false), 'no');
+            assert.equal(await deferredAssignment({ retryFromAnyInstance: false }, true), options.instanceId);
+        } finally {
+            config.queue.retryFromAnyInstance = false;
+        }
     });
 
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {

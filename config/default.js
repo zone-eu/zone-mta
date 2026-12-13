@@ -55,6 +55,10 @@ module.exports = {
         // default zone for any other mail not specified by zone
         defaultZone: 'default',
 
+        // let any instance retry a deferred delivery instead of only the one that deferred it,
+        // so the retry may go out from another instance's IP addresses. A zone can set its own
+        retryFromAnyInstance: false,
+
         // remove messages from queue if not delivered or bounced before maxQueueTime
         maxQueueTime: 30 * 24 * 3600 * 1000,
 
@@ -418,6 +422,9 @@ module.exports = {
             // Local IP addresses from the pool are randomly distributed between
             // the connections.
             connections: 10,
+
+            // Let any instance retry a deferred delivery of this zone, overrides queue.retryFromAnyInstance
+            // retryFromAnyInstance: true,
 
             // Throttling applies per connection in a process
             // throttling: '100 messages/second', // max messages per minute, hour or second
