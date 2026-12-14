@@ -15,6 +15,7 @@ config.dns.caching = true;
 const { getMxConnectDnsOptions } = require('../lib/ip-tools');
 const db = require('../lib/db');
 const MailQueue = require('../lib/mail-queue');
+const sendingZone = require('../lib/sending-zone');
 const RemoteQueue = require('../lib/remote-queue');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
@@ -143,6 +144,55 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getDelivery', 'expired', '001'), false);
         assert.equal(await invoke(queue, 'getMeta', 'expired'), false);
         assert.equal(await queue.mongodb.collection(options.gfs + '.chunks').countDocuments(), 0);
+    });
+
+    await t.test('Reports how long due deliveries wait to be picked up', async () => {
+        const queueServerEnabled = config.queueServer.enabled;
+        config.queueServer.enabled = false;
+        config.zones.outbound = { pool: 'default' };
+        config.zones.retired = { pool: 'default', disabled: true };
+        await promisify(sendingZone.init)(queue);
+        config.queueServer.enabled = queueServerEnabled;
+        delete config.zones.outbound;
+        delete config.zones.retired;
+
+        const now = Date.now();
+        const rows = [
+            { sendingZone: 'default', queued: new Date(now - 3000), locked: false },
+            { sendingZone: 'default', queued: new Date(now - 10 * 60 * 1000), locked: false, _deferred: { count: 0 } },
+            { sendingZone: 'default', queued: new Date(now - 10 * 60 * 1000), locked: true },
+            { sendingZone: 'default', queued: new Date(now - 3000), locked: false, _deferred: { count: 1 } },
+            { sendingZone: 'default', queued: new Date(now - 3 * 60 * 1000), locked: false, _deferred: { count: 4 } },
+            { sendingZone: 'default', queued: new Date(now - 3 * 60 * 1000), locked: true, _deferred: { count: 2 } },
+            { sendingZone: 'default', queued: new Date(now + 60 * 1000), locked: false },
+            { sendingZone: 'default', queued: new Date(now + 60 * 1000), locked: false, _deferred: { count: 1 } },
+            { sendingZone: 'bounces', queued: new Date(now - 10 * 1000), locked: false },
+            { sendingZone: 'bounces', queued: new Date(now - 10 * 1000), locked: false },
+            { sendingZone: 'outbound', queued: new Date(now - 90 * 1000), locked: false, _deferred: { count: 1 } },
+            { sendingZone: 'retired', queued: new Date(now - 3000), locked: false }
+        ];
+        const { insertedIds } = await deliveries.insertMany(rows);
+
+        await queue.pickupDelayUpdate();
+        await deliveries.deleteMany({ _id: { $in: Object.values(insertedIds) } });
+
+        const { values } = await promClient.register.getSingleMetric('zonemta_pickup_delay_buckets').get();
+        const counted = {};
+        values.forEach(sample => {
+            if (sample.value) {
+                counted[[sample.labels.zone, sample.labels.attempt, sample.labels.bucket].join(' ')] = sample.value;
+            }
+        });
+        assert.deepEqual(counted, {
+            'default first 01_1-5s': 1,
+            'default first 07_>5m': 1,
+            'default retry 01_1-5s': 1,
+            'default retry 06_2-5m': 1,
+            'bounces first 02_5-15s': 2,
+            'outbound retry 05_1-2m': 1
+        });
+        assert.deepEqual([...new Set(values.map(sample => sample.labels.zone))].sort(), ['bounces', 'default', 'outbound']);
+        assert.equal(values.length, 3 * 2 * 8);
     });
 
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {
