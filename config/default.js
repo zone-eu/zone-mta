@@ -325,7 +325,8 @@ module.exports = {
 
     // Data channel server for retrieving info about messages to be delivered
     queueServer: {
-        // Set to false to disable any queue processing. Server would accept messages but would not send anything
+        // Set to false to disable any queue processing. Server would accept messages but would not send anything.
+        // The server itself keeps running, receiver processes store messages through it
         enabled: true,
         port: 12081,
         // bind to localhost only
