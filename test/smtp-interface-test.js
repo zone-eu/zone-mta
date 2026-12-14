@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const util = require('util');
+const PassThrough = require('stream').PassThrough;
+const log = require('npmlog');
 
 const SMTPInterface = require('../lib/smtp-interface');
 const plugins = require('../lib/plugins');
@@ -241,5 +244,79 @@ test('SMTP setup installs the rejection logger when the transcript is disabled',
         }
 
         smtpInterface.close(() => done());
+    });
+});
+
+function runHandleMessage(hookError, dropError, done) {
+    let originalHandler = plugins.handler;
+    plugins.handler = {
+        runHooks(name, args, callback) {
+            setImmediate(() => callback(name === 'smtp:data' ? hookError : null));
+        }
+    };
+
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder', maxSize: 1024 }, false);
+    smtpInterface.maildrop = {
+        add(envelope, stream, callback) {
+            stream.resume();
+            setImmediate(() => callback(dropError));
+        }
+    };
+
+    let stream = new PassThrough();
+    let session = {
+        id: 'session-id',
+        envelopeId: 'envelope-id',
+        envelope: { mailFrom: { address: 'sender@example.com' }, rcptTo: [{ address: 'recipient@example.com' }] }
+    };
+
+    let entries = [];
+    // async, so captureLogs() cannot wrap it
+    let originalError = log.error;
+    log.error = (...args) => entries.push(util.format(...args.slice(1)));
+
+    smtpInterface.handleMessage(stream, session, err => {
+        log.error = originalError;
+        plugins.handler = originalHandler;
+        done(err, entries);
+    });
+    stream.end('Subject: test\r\n\r\nbody\r\n');
+}
+
+test('SMTP DATA answers a fixed 451 for an internal store error and logs the real one', (_t, finishTest) => {
+    runHandleMessage(null, new Error('Connection to 192.0.2.10:27017 interrupted'), (err, entries) => {
+        assert.strictEqual(err.responseCode, 451);
+        assert.strictEqual(err.message, 'Failed to queue message, please try again later');
+        assert.strictEqual(entries.length, 1);
+        assert.match(entries[0], /192\.0\.2\.10:27017 interrupted/);
+        finishTest();
+    });
+});
+
+test('SMTP DATA answers a fixed 451 for a store error passed as a string', (_t, finishTest) => {
+    runHandleMessage(null, 'connection 7 to 192.0.2.12:27017 closed', (err, entries) => {
+        assert.strictEqual(err.responseCode, 451);
+        assert.strictEqual(err.message, 'Failed to queue message, please try again later');
+        assert.strictEqual(entries.length, 1);
+        assert.match(entries[0], /192\.0\.2\.12:27017 closed/);
+        finishTest();
+    });
+});
+
+test('SMTP DATA answers a fixed 451 for an smtp:data hook error without a response code', (_t, finishTest) => {
+    runHandleMessage(new Error('Plugin internals: 192.0.2.11'), null, err => {
+        assert.strictEqual(err.responseCode, 451);
+        assert.doesNotMatch(err.message, /192\.0\.2\.11/);
+        finishTest();
+    });
+});
+
+test('SMTP DATA keeps an error that carries its own response code', (_t, finishTest) => {
+    let rejection = new Error('Message too large');
+    rejection.responseCode = 552;
+    runHandleMessage(null, rejection, (err, entries) => {
+        assert.strictEqual(err, rejection);
+        assert.strictEqual(entries.length, 0);
+        finishTest();
     });
 });
