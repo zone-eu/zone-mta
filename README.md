@@ -244,6 +244,21 @@ app.addHook('sender:fetch', (delivery, next) => {
 
 You can start up multiple ZoneMTA servers that share the same MongoDB backend. In this case you have to edit the queue/instanceId configuration option though, every instance needs its own immutable ID. This value is used to lock deferred messages to specific sender instance.
 
+#### Queue without delivering
+
+A zone with `disabled: true` is skipped altogether: nothing is routed to it and nothing is queued for it on that instance. Set `disabledDelivery: true` instead to keep the zone for routing and queuing, and leave its delivery to other instances that share the same MongoDB:
+
+```javascript
+'sending-zone': {
+    ...
+    disabledDelivery: true
+}
+```
+
+The instance spawns no sender processes for the zone. Everything else stays as usual: messages are routed to it, queued, garbage collected, and bounces are queued for it. For example, an instance can keep `bounces` defined so that the bounces it generates are queued there, while only instances with clean sending addresses deliver from that zone.
+
+Do not confuse it with `queueServer.enabled: false`, which turns off every sender of the instance.
+
 ### HTTP API
 
 You can post a JSON structure to a HTTP endpoint (if enabled) and it will be converted into a rfc822 formatted message and delivered to destination. The JSON structure follows Nodemailer email config (see [here](https://github.com/nodemailer/nodemailer#e-mail-message-fields)) except that file and url access is disabled – you can't define an attachment that loads its contents from a file path or from an url, you need to provide the file contents as base64 encoded string.
