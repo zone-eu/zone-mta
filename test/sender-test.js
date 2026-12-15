@@ -64,11 +64,11 @@ function createSender(port, zoneOptions) {
 }
 
 let seq = 0;
-function connect(sender, mx) {
+function connect(sender, mx, domain) {
     let delivery = {
         id: 'test',
         seq: String(++seq).padStart(3, '0'),
-        domain: 'example.com',
+        domain: domain || 'example.com',
         mx,
         zoneAddress: { address: '127.0.0.1', name: 'localhost' }
     };
@@ -79,8 +79,8 @@ function connect(sender, mx) {
             if (connection) {
                 connection.close();
             }
-            // the cache update is sent right after the callback
-            setImmediate(() => resolve({ err, host, cmd: sender.commands.slice(sent).find(cmd => cmd.cmd !== 'GETCACHE') }));
+            let updates = sender.commands.slice(sent).filter(cmd => cmd.cmd !== 'GETCACHE');
+            resolve({ err, host, updates, set: updates.filter(cmd => cmd.cmd === 'SETCACHE') });
         });
     });
 }
@@ -94,7 +94,10 @@ test.after(() => {
     plugins.handler = handler;
 });
 
-test('Back off a server that accepts TCP and drops the connection', async () => {
+const remoteKey = (host, port) => `test:mx:${host}:${port}`;
+const pairKey = (host, port) => `test:mx-local:127.0.0.1:${host}:${port}`;
+
+test('Back off an address that accepts TCP and drops the connection', async () => {
     let connections = 0;
     let server = net.createServer(socket => {
         connections++;
@@ -107,36 +110,58 @@ test('Back off a server that accepts TCP and drops the connection', async () => 
         let first = await connect(sender);
         assert.ok(first.err);
         assert.equal(first.err.category, 'network');
-        assert.equal(first.cmd.cmd, 'SETCACHE');
-        assert.equal(first.cmd.ttl, 60 * 1000);
+        assert.deepEqual(
+            first.set.map(cmd => [cmd.key, cmd.ttl]),
+            [[remoteKey('127.0.0.1', port), 60 * 1000]]
+        );
 
         let second = await connect(sender);
         assert.equal(second.err.message, first.err.message);
-        assert.equal(second.cmd, undefined);
+        assert.equal(second.err.category, 'network');
+        assert.equal(second.updates.length, 0);
         assert.equal(connections, 1);
     } finally {
         server.close();
     }
 });
 
-test('Back off a server that answers the connection with 421', async () => {
+test('Back off an address that answers the connection with 421', async () => {
     let server = net.createServer(socket => socket.end('421 4.3.2 Service not available, try again later\r\n'));
     let port = await listen(server);
     let sender = createSender(port);
 
     try {
-        let { err, cmd } = await connect(sender);
+        let { err, set } = await connect(sender);
         assert.equal(err.responseCode, 421);
         assert.equal(err.category, 'network');
-        assert.equal(cmd.cmd, 'SETCACHE');
-        assert.equal(cmd.ttl, 60 * 1000);
-        assert.equal(cmd.value.response, err.response);
+        assert.equal(set.length, 1);
+        assert.equal(set[0].key, remoteKey('127.0.0.1', port));
+        assert.equal(set[0].ttl, 60 * 1000);
+        assert.equal(set[0].value.response, err.response);
     } finally {
         server.close();
     }
 });
 
-test('Do not back off a server that completes the handshake and rejects the login', async () => {
+test('Back off a closed port for longer than a refused session', async () => {
+    let second = new SMTPServer({ disabledCommands: ['STARTTLS'], authOptional: true, logger: false });
+    let port = await listen(second, '127.0.0.2');
+    let sender = createSender(port);
+
+    try {
+        let { err, host, set } = await connect(sender, mxList());
+        assert.ifError(err);
+        assert.equal(host, '127.0.0.2');
+        assert.deepEqual(
+            set.map(cmd => [cmd.key, cmd.ttl]),
+            [[remoteKey('127.0.0.1', port), 2 * 60 * 1000]]
+        );
+    } finally {
+        second.close();
+    }
+});
+
+test('Do not back off an address that completes the handshake and rejects the login', async () => {
     let server = new SMTPServer({
         disabledCommands: ['STARTTLS'],
         logger: false,
@@ -146,15 +171,16 @@ test('Do not back off a server that completes the handshake and rejects the logi
     let sender = createSender(port, { auth: { user: 'user', pass: 'pass' } });
 
     try {
-        let { err, cmd } = await connect(sender);
+        let { err, set, updates } = await connect(sender);
         assert.equal(err.responseCode, 535);
-        assert.equal(cmd.cmd, 'CLEARCACHE');
+        assert.equal(set.length, 0);
+        assert.deepEqual(updates.map(cmd => cmd.key).sort(), [pairKey('127.0.0.1', port), remoteKey('127.0.0.1', port)].sort());
     } finally {
         server.close();
     }
 });
 
-test('Try the next MX when one drops the connection', async t => {
+test('Skip a backed off MX and go straight to the next one', async t => {
     if (!(await hasSecondLoopback())) {
         return t.skip('127.0.0.2 is not available');
     }
@@ -169,18 +195,47 @@ test('Try the next MX when one drops the connection', async t => {
     let sender = createSender(port);
 
     try {
-        let { err, host, cmd } = await connect(sender, mxList());
-        assert.ifError(err);
-        assert.equal(host, '127.0.0.2');
-        assert.equal(dropped, 1);
-        assert.equal(cmd.cmd, 'CLEARCACHE');
+        let one = await connect(sender, mxList());
+        assert.ifError(one.err);
+        assert.equal(one.host, '127.0.0.2');
+        assert.deepEqual(
+            one.set.map(cmd => cmd.key),
+            [remoteKey('127.0.0.1', port)]
+        );
+
+        let two = await connect(sender, mxList());
+        assert.ifError(two.err);
+        assert.equal(two.host, '127.0.0.2');
+        assert.equal(dropped, 1, 'The backed off MX is not connected to again');
     } finally {
         first.close();
         second.close();
     }
 });
 
-test('Back off the domain when every MX drops the connection', async t => {
+test('Skip a backed off address for another domain whose MX resolves to it', async () => {
+    let connections = 0;
+    let server = net.createServer(socket => {
+        connections++;
+        socket.destroy();
+    });
+    let port = await listen(server);
+    let sender = createSender(port);
+
+    try {
+        let first = await connect(sender, mxList().slice(0, 1));
+        assert.equal(first.err.category, 'network');
+
+        let other = await connect(sender, [{ priority: 10, exchange: 'mx.example.org', A: ['127.0.0.1'], AAAA: [] }], 'example.org');
+        assert.equal(other.err.message, first.err.message);
+        assert.equal(other.updates.length, 0);
+        assert.equal(connections, 1, 'The address is not connected to again for another domain');
+    } finally {
+        server.close();
+    }
+});
+
+test('Defer without connecting while every MX is backed off', async t => {
     if (!(await hasSecondLoopback())) {
         return t.skip('127.0.0.2 is not available');
     }
@@ -196,11 +251,15 @@ test('Back off the domain when every MX drops the connection', async t => {
     let sender = createSender(port);
 
     try {
-        let { err, cmd } = await connect(sender, mxList());
-        assert.equal(err.category, 'network');
+        let one = await connect(sender, mxList());
+        assert.equal(one.err.category, 'network');
         assert.equal(connections, 2);
-        assert.equal(cmd.cmd, 'SETCACHE');
-        assert.equal(cmd.ttl, 60 * 1000);
+        assert.deepEqual(one.set.map(cmd => cmd.key).sort(), [remoteKey('127.0.0.1', port), remoteKey('127.0.0.2', port)].sort());
+
+        let two = await connect(sender, mxList());
+        assert.equal(two.err.category, 'network');
+        assert.equal(two.err.temporary, true);
+        assert.equal(connections, 2);
     } finally {
         first.close();
         second.close();
@@ -227,16 +286,20 @@ test('Try the next MX when one refuses the session with 5xx', async t => {
     let sender = createSender(port);
 
     try {
-        let { err, host } = await connect(sender, mxList());
+        let { err, host, set } = await connect(sender, mxList());
         assert.ifError(err);
         assert.equal(host, '127.0.0.2');
+        assert.deepEqual(
+            set.map(cmd => cmd.key),
+            [remoteKey('127.0.0.1', port)]
+        );
     } finally {
         first.close();
         second.close();
     }
 });
 
-test('Leave a 5xx refusal from every MX to the bounce rules', async t => {
+test('Leave a 5xx refusal from every MX to the bounce rules, also when it comes from the backoff', async t => {
     if (!(await hasSecondLoopback())) {
         return t.skip('127.0.0.2 is not available');
     }
@@ -247,19 +310,46 @@ test('Leave a 5xx refusal from every MX to the bounce rules', async t => {
     let sender = createSender(port);
 
     try {
-        let { err, cmd } = await connect(sender, mxList());
-        assert.equal(err.responseCode, 554);
-        assert.match(err.response, /mx2\.example\.com/);
-        assert.equal(err.category, undefined);
-        assert.equal(err.temporary, false);
-        assert.equal(cmd.cmd, 'CLEARCACHE');
+        for (let attempt of [1, 2]) {
+            let { err } = await connect(sender, mxList());
+            assert.equal(err.responseCode, 554, `attempt ${attempt}`);
+            assert.equal(err.category, undefined, `attempt ${attempt}`);
+            assert.equal(err.temporary, false, `attempt ${attempt}`);
+        }
+        assert.equal(first.connections + second.connections, 2);
     } finally {
         first.close();
         second.close();
     }
 });
 
-test('Report a refusal about the sending address over a later one', async t => {
+test('Defer when a backed off MX holds a 5xx and the backup cannot be reached', async t => {
+    if (!(await hasSecondLoopback())) {
+        return t.skip('127.0.0.2 is not available');
+    }
+    let first = greet('554 5.3.2 mx1.example.com is not accepting mail');
+    let port = await listen(first, '127.0.0.1');
+    let sender = createSender(port);
+    sender.cache.set(remoteKey('127.0.0.1', port), {
+        error: 'Session refused',
+        response: '554 5.3.2 mx1.example.com is not accepting mail',
+        responseCode: 554,
+        category: 'network',
+        temporary: false
+    });
+
+    try {
+        // nothing listens on the backup
+        let { err } = await connect(sender, mxList());
+        assert.equal(first.connections, 0);
+        assert.equal(err.responseCode, undefined);
+        assert.equal(err.category, 'network');
+    } finally {
+        first.close();
+    }
+});
+
+test('Report a refusal about the sending address over a later one, and key it to the address pair', async t => {
     if (!(await hasSecondLoopback())) {
         return t.skip('127.0.0.2 is not available');
     }
@@ -270,12 +360,16 @@ test('Report a refusal about the sending address over a later one', async t => {
     let sender = createSender(port);
 
     try {
-        let { err, cmd } = await connect(sender, mxList());
+        let { err, set } = await connect(sender, mxList());
         assert.equal(second.connections, 1);
         assert.match(err.response, /spamhaus/);
         assert.equal(err.category, undefined);
         assert.equal(bounces.check(err.response).category, 'blacklist');
-        assert.equal(cmd.cmd, 'CLEARCACHE');
+        assert.deepEqual(set.map(cmd => cmd.key).sort(), [pairKey('127.0.0.1', port), remoteKey('127.0.0.2', port)].sort());
+
+        let again = await connect(sender, mxList());
+        assert.match(again.err.response, /spamhaus/);
+        assert.equal(first.connections + second.connections, 2);
     } finally {
         first.close();
         second.close();
@@ -288,11 +382,18 @@ test('Defer a 4xx refusal about the sending address even when its rule rejects',
     let sender = createSender(port);
 
     try {
-        let { err, cmd } = await connect(sender);
+        let { err, set } = await connect(sender);
         assert.equal(bounces.check(err.response).action, 'reject');
         assert.equal(err.action, 'defer');
         assert.equal(err.category, undefined);
-        assert.equal(cmd.cmd, 'CLEARCACHE');
+        assert.deepEqual(
+            set.map(cmd => cmd.key),
+            [pairKey('127.0.0.1', port)]
+        );
+
+        let again = await connect(sender);
+        assert.equal(again.err.action, 'defer');
+        assert.equal(server.connections, 1);
     } finally {
         server.close();
     }
@@ -505,10 +606,35 @@ test('A refusal about the sending address still wins over a temporary one', asyn
     assert.equal(err.category, undefined);
 });
 
+test('Backed off MX addresses do not count toward the 20 tried', async t => {
+    let server = greet('421 4.3.2 Service not available, try again later');
+    await routeConnections(t, Object.fromEntries(routedMxList(25).map(mx => [mx.A[0], server])));
+    let sender = createSender(null);
+    for (let i = 1; i <= 5; i++) {
+        sender.cache.set(remoteKey(`192.0.2.${i}`, 25), { error: 'Connection refused', category: 'network', temporary: true });
+    }
+
+    await connectRouted(sender, routedMxList(25));
+    assert.equal(server.connections, 20);
+});
+
+test('Look up a backed off MX once across a failover', async t => {
+    let server = greet('421 4.3.2 Service not available, try again later');
+    await routeConnections(t, { '192.0.2.2': server, '192.0.2.3': server });
+    let sender = createSender(null);
+    sender.cache.set(remoteKey('192.0.2.1', 25), { error: 'Connection refused', category: 'network', temporary: true });
+
+    let { err } = await connectRouted(sender, routedMxList(3));
+    assert.equal(server.connections, 2);
+    assert.equal(err.temporary, true);
+    let lookups = sender.commands.filter(cmd => cmd.cmd === 'GETCACHE' && cmd.key.endsWith(':192.0.2.1:25'));
+    assert.equal(lookups.length, 2, 'One lookup, of the address pair and of the remote address');
+});
+
 test('Failed deliveries that never tried to connect log no source address', async () => {
     const entries = [];
     const sender = createLoggingSender(entries);
-    // a cached failure of the domain, a DNS error or a plugin rejection
+    // a backed off address, a DNS error or a plugin rejection
     const delivery = createDelivery({ zoneAddress: { address: '198.51.100.7', name: 'mta.example.com' } });
 
     await new Promise(resolve => sender.handleResponseError(delivery, false, connectError(true), resolve));
