@@ -15,6 +15,7 @@ config.dns.caching = true;
 const { getMxConnectDnsOptions } = require('../lib/ip-tools');
 const db = require('../lib/db');
 const MailQueue = require('../lib/mail-queue');
+const sendingZone = require('../lib/sending-zone');
 const RemoteQueue = require('../lib/remote-queue');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
@@ -143,6 +144,46 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getDelivery', 'expired', '001'), false);
         assert.equal(await invoke(queue, 'getMeta', 'expired'), false);
         assert.equal(await queue.mongodb.collection(options.gfs + '.chunks').countDocuments(), 0);
+    });
+
+    await t.test('Reports how long ago deferred deliveries were queued', async () => {
+        const queueServerEnabled = config.queueServer.enabled;
+        config.queueServer.enabled = false;
+        config.zones.outbound = { pool: 'default' };
+        config.zones.retired = { pool: 'default', disabled: true };
+        await promisify(sendingZone.init)(queue);
+        config.queueServer.enabled = queueServerEnabled;
+        delete config.zones.outbound;
+        delete config.zones.retired;
+
+        const now = Date.now();
+        const minutes = n => new Date(now - n * 60 * 1000);
+        const rows = [
+            { sendingZone: 'default', created: minutes(2), _deferred: { count: 1 } },
+            { sendingZone: 'default', created: minutes(90), _deferred: { count: 3 } },
+            { sendingZone: 'default', created: minutes(90), _deferred: { count: 4 } },
+            { sendingZone: 'default', created: minutes(5 * 24 * 60), _deferred: { count: 17 } },
+            { sendingZone: 'default', created: minutes(90), _deferred: { count: 0 } },
+            { sendingZone: 'default', created: minutes(90) },
+            { sendingZone: 'bounces', created: minutes(20), _deferred: { count: 1 } },
+            { sendingZone: 'outbound', created: minutes(30 * 60), _deferred: { count: 9 } },
+            { sendingZone: 'retired', created: minutes(20), _deferred: { count: 1 } }
+        ];
+        const { insertedIds } = await deliveries.insertMany(rows);
+
+        await queue.deferredAgeUpdate();
+        await deliveries.deleteMany({ _id: { $in: Object.values(insertedIds) } });
+
+        const { values } = await promClient.register.getSingleMetric('zonemta_deferred_age_buckets').get();
+        const counted = {};
+        values.forEach(sample => {
+            if (sample.value) {
+                counted[sample.labels.zone + ' ' + sample.labels.bucket] = sample.value;
+            }
+        });
+        assert.deepEqual(counted, { 'default 00_<5m': 1, 'default 04_1-2h': 2, 'default 10_>72h': 1, 'bounces 02_15-30m': 1, 'outbound 08_24-48h': 1 });
+        assert.deepEqual([...new Set(values.map(sample => sample.labels.zone))].sort(), ['bounces', 'default', 'outbound']);
+        assert.equal(values.length, 3 * 11);
     });
 
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {

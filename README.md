@@ -548,6 +548,20 @@ The exposed metrics include a lot of different data but the most important ones 
 -   `type="queued"` – count of deliveries waiting to be delivered on the first occasion
 -   `type="deferred"` – count of deliveries waiting to be delivered on some later time
 
+##### zonemta_deferred_age_buckets
+
+`zonemta_deferred_age_buckets` exposes gauges about deliveries that are waiting for a retry, that is, at least one delivery attempt got a temporary error and the delivery was deferred. They are grouped by how long ago the message was accepted, not by the time of the next attempt, so a delivery on its tenth retry reports its real age. The zone name is exposed in the `zone` label and the age range in the `bucket` label, from `00_<5m` to `10_>72h`. Deliveries that wait for their first attempt are not counted, even when that attempt is scheduled for later.
+
+It is reported only by instances that run with `queueServer.enabled: false`, once a minute. Each update reads every deferred delivery of the queue, so with several such instances each one adds a scan.
+
+Example queries:
+
+`sum by (bucket) (max by (zone, bucket) (zonemta_deferred_age_buckets))` A heatmap of how old the deferred backlog is across all zones. Every intake instance reads the same queue and reports the same values, so duplicates are removed with `max` first and only then the zones are added up
+
+`max by (bucket) (zonemta_deferred_age_buckets{zone="default"})` The same heatmap for one zone
+
+`max by (zone) (zonemta_deferred_age_buckets{bucket=~"09_48-72h|10_>72h"}) > 0` Deliveries that have been retried for more than two days, which is where the default retry schedule ends
+
 ##### zonemta_blacklisted
 
 `zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos. This value is reset to 0 whenever ZoneMTA master process is restarted. Additionally the blacklist information is cached for 6 hours.
