@@ -26,6 +26,23 @@ function getBounceSubject(bounce, isDelayed) {
 
 module.exports.title = 'Email Bounce Notification';
 module.exports.init = function (app, done) {
+    // appName goes into the X-<appName>-Queue-ID and X-<appName>-Sender fields, so it has to be a
+    // valid field name (RFC 5322): printable ASCII with no space or colon
+    const getAppName = (value, where) => {
+        if (value === undefined) {
+            return false;
+        }
+        if (/^[\x21-\x39\x3b-\x7e]+$/.test(value)) {
+            return value;
+        }
+        app.logger.warn('Bounce', '%s %s is not a valid header field name, ignoring it', where, JSON.stringify(value));
+        return false;
+    };
+    const appName = getAppName(app.config.appName, 'appName') || 'ZoneMTA';
+    const zoneAppNames = new Map(
+        Object.keys(app.config.zoneConfig || {}).map(zone => [zone, getAppName((app.config.zoneConfig[zone] || {}).appName, 'zoneConfig.' + zone + '.appName')])
+    );
+
     // generate a multipart/report DSN failure response
     function generateBounceMessage(bounce, opts) {
         opts = opts || {};
@@ -40,6 +57,7 @@ module.exports.init = function (app, done) {
         }
 
         let from = cfg.mailerDaemon || app.config.mailerDaemon;
+        let fieldName = (cfg.appName !== undefined && zoneAppNames.get(bounce.zone)) || appName;
         let to = bounce.from;
         let sendingZone = cfg.sendingZone || app.config.sendingZone;
         let failedRecipient = getFailedRecipient(bounce);
@@ -99,8 +117,8 @@ ${bounce.response}
             .setHeader('Content-Description', 'Delivery report')
             .setContent(
                 `Reporting-MTA: dns; ${bounce.name || os.hostname()}
-X-ZoneMTA-Queue-ID: ${bounce.id}
-X-ZoneMTA-Sender: rfc822; ${bounce.from}
+X-${fieldName}-Queue-ID: ${bounce.id}
+X-${fieldName}-Sender: rfc822; ${bounce.from}
 Arrival-Date: ${new Date(bounce.arrivalDate).toUTCString().replace(/GMT/, '+0000')}
 
 Final-Recipient: rfc822; ${failedRecipient}

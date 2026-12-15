@@ -7,7 +7,7 @@ module.exports = {
     //user: 'nobody',
     //group: 'nogroup',
 
-    // App name to be used in the Received headers and greeting messages
+    // App name shown in the Received header added on delivery
     name: 'ZoneMTA',
 
     // App key for process name
@@ -146,6 +146,8 @@ module.exports = {
             },
             disableInterfaces: ['forwarder'], // do not bounce messages from this interface
             sendingZone: 'bounces',
+            // X-<appName>-Queue-ID and X-<appName>-Sender in the delivery report, without spaces or colons
+            appName: 'ZoneMTA',
 
             // Send a warning email about delayed delivery
             delayEmail: {
@@ -166,7 +168,9 @@ module.exports = {
                     },
                     // use same queue for handling bounces as for the original message
                     // if not set then default queue is used
-                    sendingZone: 'myzonename'
+                    sendingZone: 'myzonename',
+                    // if not set then default appName is used
+                    appName: 'ZoneMTA'
                 }
             }
         },
@@ -227,6 +231,9 @@ module.exports = {
         // SMTP relay server that accepts messages for the outgoing queue
         feeder: {
             enabled: true,
+
+            // name in the SMTP greeting, "220 <hostname> ESMTP Welcome to <name>", the interface key if not set
+            name: 'ZoneMTA',
 
             // should it use HAProxy PROXY protocol?
             useProxy: false,
