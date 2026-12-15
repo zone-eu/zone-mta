@@ -46,6 +46,10 @@ module.exports = {
         // Collection name for GridFS storage
         gfs: 'mail',
 
+        // GridFS chunk size. Larger chunks mean fewer chunk documents per message, each an insert,
+        // an index entry and an oplog entry, at the cost of one chunk buffer per open upload in worker memory
+        gfsChunkSizeBytes: 255 * 1024,
+
         // Collection name for the queue
         collection: 'zone-queue',
 
