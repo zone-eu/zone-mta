@@ -40,6 +40,14 @@ indexes:
     key:
       created: 1
 
+- collection: blacklist
+  key: collection # actual collection name is options[collection].blacklist
+  index:
+    name: blacklist_expires
+    key:
+      expires: 1
+    expireAfterSeconds: 0
+
 - collection: false # from variable based on .key
   key: collection
   index:
