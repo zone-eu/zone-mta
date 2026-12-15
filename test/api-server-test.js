@@ -18,9 +18,13 @@ function invoke(api, routeName, body) {
                 return false;
             }
         };
+        let headers = {};
         let res = {
+            setHeader(name, value) {
+                headers[name] = value;
+            },
             json(statusCode, responseBody) {
-                response = { statusCode, body: responseBody };
+                response = { statusCode, body: responseBody, headers };
                 resolve(response);
             }
         };
@@ -106,4 +110,44 @@ test('Send API does not expose internal queue errors', (_t, finishTest) => {
             finishTest();
         }
     })();
+});
+
+test('Send API answers a hook refusal with its own status and Retry-After', async () => {
+    let originalHandler = plugins.handler;
+    let api = new APIServer();
+
+    api.setQueue({
+        seqIndex: {
+            get() {
+                return 'test-id';
+            }
+        }
+    });
+
+    plugins.handler = {
+        runHooks(name, args, callback) {
+            let err = new Error('Service busy, try again later');
+            err.responseCode = 503;
+            err.retryAfter = 30;
+            setImmediate(() => callback(err));
+        }
+    };
+
+    try {
+        let message = {
+            from: 'sender@example.com',
+            to: 'recipient@example.com',
+            subject: 'Test',
+            text: 'Message body'
+        };
+
+        for (let routeName of ['postsend', 'postsendraw']) {
+            let response = await invoke(api, routeName, message);
+            assert.equal(response.statusCode, 503);
+            assert.deepEqual(response.body, { error: 'Service busy, try again later' });
+            assert.equal(response.headers['Retry-After'], '30');
+        }
+    } finally {
+        plugins.handler = originalHandler;
+    }
 });

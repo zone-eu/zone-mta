@@ -189,6 +189,21 @@ Child processes that handle actual delivery keep a TCP connection up against the
 
 Messages might get lost if the database gets into a corrupted state and it is not possible to recover data from it.
 
+### Intake shedding
+
+When MongoDB writes get slow, every message accepted adds more writes to the backlog. The optional `core/mongo-latency-guard` plugin times the write commands of its own process through the driver's command monitoring and, while they stay too slow, refuses new intake at the cheapest point: an SMTP connection gets `421 4.3.2 Service busy, try again later` instead of the greeting, and an API submission gets `503` with `Retry-After`. A topology with no writable server counts as slow right away. While refusing, the plugin writes to a small capped collection `intake-probe`, which it creates on first use, to see when MongoDB recovers.
+
+Where it runs is chosen with `enabled`, by process context:
+
+-   `receiver` guards SMTP;
+-   `main` guards the HTTP API (`/send`). Leave it out if the API is not used, or should not refuse submissions.
+
+`enabled: true` works too: in any other context, such as `sender`, the plugin does nothing.
+
+The plugin needs command monitoring in each context it guards: set `dbs.contextMongoOptions.receiver.monitorCommands: true` for SMTP and `dbs.contextMongoOptions.main.monitorCommands: true` for the API. The driver decides this when it opens a connection, so it cannot be turned on later, and setting it only for these contexts keeps the sender processes from paying for events nobody reads.
+
+To pick a threshold, set `enforce: false` first: the plugin then only logs and counts what it would refuse, and lets everything through.
+
 ### IP Warm-Up
 
 You can assign a new IP to the IP pool using lower load share than other addresses by using `ratio` option (value in the range of 0 and 1 where 0 means that this IP is never used and 1 means that only this IP is used)
@@ -569,6 +584,14 @@ Example queries:
 `zonemta_connection_pool_size` This creates a graph of connection pool size per instance (if you have multiple instances)
 
 `sum(zonemta_connection_pool_size)` This can be used to create a gauge in grafana which shows the overall connection pool size of the cluster
+
+##### zonemta_intake_gate_shedding
+
+`zonemta_intake_gate_shedding` exposes a gauge that is 1 while a process refuses intake because MongoDB writes are too slow (see [Intake shedding](#intake-shedding)). Labels: `surface` (`smtp` or `api`), `enforce` (`0` when only observing) and `pid`.
+
+##### zonemta_intake_gate_shed_total
+
+`zonemta_intake_gate_shed_total` exposes a counter of SMTP connections and API submissions refused by the same plugin, with the `surface` and `enforce` labels.
 
 ### Utilities
 

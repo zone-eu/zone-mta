@@ -34,6 +34,15 @@ module.exports = {
         // The key is declared even though it is empty because wild-config only merges overrides
         // onto keys that already exist.
         mongoOptions: {},
+        // mongoOptions overrides per process context: 'main' is the master process,
+        // 'receiver' accepts messages and 'sender' delivers them, e.g.
+        // monitorCommands: true in 'receiver' and 'main' for core/mongo-latency-guard,
+        // or a bigger maxPoolSize for 'sender'
+        contextMongoOptions: {
+            main: {},
+            receiver: {},
+            sender: {}
+        },
         // optional database name if you want to use a different database than the connection string
         sender: 'zone-mta'
     },
@@ -122,6 +131,24 @@ module.exports = {
             rewriteSubject: false // if true adds a [**SPAM**] prefix to mail subject
             // ip: true // if true, then includes remote address in Rspamd input as the source IP
             // ip: '1.2.3.4' // if not true but a string, then includes this value in Rspamd input as the source IP
+        },
+
+        // Refuse new intake while MongoDB writes are too slow to queue it, see "Intake shedding" in README.
+        // Needs dbs.contextMongoOptions.<context>.monitorCommands set to true for each context it guards
+        'core/mongo-latency-guard': {
+            enabled: false, // ['receiver', 'main'], // SMTP is guarded in 'receiver' context, the API in 'main' context, other contexts are ignored
+            enforce: true, // if false then only logs and counts what it would refuse
+            thresholdMs: 1000, // start refusing above this write latency
+            releaseMs: 150, // accept again below this write latency
+            tripForMs: 5000, // how long the latency must stay above thresholdMs
+            releaseForMs: 5000, // how long the latency must stay below releaseMs
+            minSamples: 5, // completed writes needed before latency alone can trip the gate
+            interfaces: ['feeder'], // use ['*'] to guard all interfaces
+            responseCode: 421,
+            message: '4.3.2 Service busy, try again later',
+            apiStatusCode: 503,
+            apiMessage: 'Service busy, try again later',
+            apiRetryAfterSeconds: 30
         },
 
         // Rewrite MAIL FROM address using SRS
