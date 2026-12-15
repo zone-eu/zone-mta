@@ -58,6 +58,14 @@ module.exports = {
         // remove messages from queue if not delivered or bounced before maxQueueTime
         maxQueueTime: 30 * 24 * 3600 * 1000,
 
+        // how long (ms) a zone stays marked empty after a delivery request found nothing to send in it,
+        // requests for a zone marked empty are answered without a MongoDB query
+        emptyZoneCacheTtl: 5 * 1000,
+
+        // how long (ms) a sender connection waits before asking for a delivery again after it got none,
+        // every request for a zone that is not marked empty is a MongoDB query
+        emptyQueuePollInterval: 1000,
+
         // log every poll query from queue
         logQueuePolling: false
     },
