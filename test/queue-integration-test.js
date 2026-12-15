@@ -68,10 +68,19 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
 
     const deliveries = db.senderDb.collection(options.collection);
     const stale = await deliveries.insertOne({ locked: true, assigned: options.instanceId });
+    // the key order of earlier versions, rebuilt by init
+    await deliveries.createIndex({ sendingZone: 1, queued: 1, locked: 1, assigned: 1, domain: 1 }, { name: 'search_next' });
     await invoke(queue, 'init');
     assert.equal((await deliveries.findOne({ _id: stale.insertedId })).locked, false);
     await deliveries.deleteOne({ _id: stale.insertedId });
-    assert.ok((await deliveries.indexes()).some(index => index.name === 'search_next'));
+    assert.equal((await db.senderDb.collection(options.collection + '.schema').findOne({ _id: 'indexes' })).version, 1);
+    assert.deepEqual((await deliveries.indexes()).find(index => index.name === 'search_next').key, {
+        sendingZone: 1,
+        locked: 1,
+        assigned: 1,
+        queued: 1,
+        domain: 1
+    });
 
     await t.test('Suppresses, defers, retries and deletes stored deliveries', async t => {
         config.api.host = '127.0.0.1';
@@ -134,6 +143,91 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getMeta', id), false);
         assert.deepEqual(await suppressionRequest('DELETE', { id: suppressed.id }), { deleted: suppressed.id });
         assert.deepEqual(await suppressionRequest('GET'), { suppressed: [] });
+    });
+
+    await t.test('Indexes are rebuilt when they change and dropped when marked', async () => {
+        const collection = queue.mongodb.collection('index-setup');
+        await collection.createIndex({ a: 1 }, { name: 'retired' });
+        await collection.createIndex({ b: 1 }, { name: 'kept' });
+        await collection.createIndex({ c: 1 }, { name: 'expiring', expireAfterSeconds: 60 });
+        const since = async name => (await collection.aggregate([{ $indexStats: {} }]).toArray()).find(stats => stats.name === name).accesses.since;
+        const keptSince = await since('kept');
+
+        await queue.ensureIndexes([
+            { collection: 'index-setup', drop: true, index: { name: 'retired', key: { a: 1 } } },
+            { collection: 'index-setup', index: { name: 'kept', key: { b: 1 } } },
+            { collection: 'index-setup', index: { name: 'expiring', key: { c: 1 }, expireAfterSeconds: 0 } },
+            { collection: 'index-setup-missing', drop: true, index: { name: 'retired', key: { a: 1 } } }
+        ]);
+
+        const indexes = Object.fromEntries((await collection.indexes()).map(index => [index.name, index]));
+        assert.equal(indexes.retired, undefined);
+        assert.deepEqual(indexes.kept.key, { b: 1 });
+        assert.deepEqual(await since('kept'), keptSince, 'an unchanged index is not rebuilt');
+        assert.equal(indexes.expiring.expireAfterSeconds, 0);
+        await collection.drop();
+    });
+
+    await t.test('An older index version leaves indexes set up by a newer one alone', async () => {
+        const versions = queue.mongodb.collection(options.collection + '.schema');
+        const collection = queue.mongodb.collection('index-version');
+        const schema = version => ({ version, indexes: [{ collection: 'index-version', index: { name: 'added', key: { a: 1 } } }] });
+        const stored = async () => (await versions.findOne({ _id: 'indexes' })).version;
+
+        await versions.updateOne({ _id: 'indexes' }, { $set: { version: 5 } });
+        assert.equal(await queue.applyIndexSchema(schema(4)), false);
+        assert.equal(await collection.countDocuments(), 0);
+        assert.deepEqual(await collection.indexes().catch(() => []), []);
+        assert.equal(await stored(), 5);
+
+        assert.equal(await queue.applyIndexSchema(schema(6)), true);
+        assert.ok((await collection.indexes()).some(index => index.name === 'added'));
+        assert.equal(await stored(), 6);
+
+        assert.equal(await queue.applyIndexSchema(schema(6)), true);
+        assert.equal(await stored(), 6);
+
+        // a newer version raising the stored one while the setup runs stops it before the next index
+        let checks = 0;
+        const raisedMeanwhile = async () => ++checks > 1;
+        await collection.dropIndex('added');
+        assert.equal(
+            await queue.ensureIndexes(
+                [
+                    { collection: 'index-version', index: { name: 'first', key: { b: 1 } } },
+                    { collection: 'index-version', index: { name: 'added', key: { a: 1 } } }
+                ],
+                raisedMeanwhile
+            ),
+            false
+        );
+        assert.deepEqual((await collection.indexes()).map(index => index.name).sort(), ['_id_', 'first']);
+        await collection.drop();
+    });
+
+    await t.test('Claiming a delivery does not read rows that cannot be claimed', async () => {
+        const zone = 'claim-index';
+        const due = new Date(Date.now() - 60000);
+        const rows = [];
+        for (let i = 0; i < 200; i++) {
+            rows.push({ id: 'locked' + i, seq: '001', sendingZone: zone, queued: due, locked: true, assigned: options.instanceId, domain: 'example.com' });
+            rows.push({ id: 'other' + i, seq: '001', sendingZone: zone, queued: due, locked: false, assigned: 'other-instance', domain: 'example.com' });
+        }
+        rows.push({ id: 'claimable', seq: '001', sendingZone: zone, queued: new Date(), locked: false, assigned: 'no', domain: 'example.com' });
+        await deliveries.insertMany(rows);
+
+        await queue.mongodb.command({ profile: 2 });
+        try {
+            // the claimed row has no stored message, so shift deletes it and finds nothing else
+            assert.equal(await invoke(queue, 'shift', zone), false);
+        } finally {
+            await queue.mongodb.command({ profile: 0 });
+        }
+
+        const claim = await queue.mongodb.collection('system.profile').findOne({ op: 'command', 'command.findAndModify': options.collection, 'command.query.sendingZone': zone });
+        assert.equal(claim.planSummary, 'IXSCAN { sendingZone: 1, locked: 1, assigned: 1, queued: 1, domain: 1 }');
+        assert.ok(claim.keysExamined <= 3, `keysExamined ${claim.keysExamined}`);
+        await deliveries.deleteMany({ sendingZone: zone });
     });
 
     await t.test('Garbage collection deletes the contents of an expired delivery', async () => {
