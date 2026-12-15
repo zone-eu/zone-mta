@@ -33,7 +33,7 @@
         "minimist": "1.2.8",
         "mongodb": "7.10.0",
         "msgpack-js": "0.3.0",
-        "mx-connect": "2.0.4",
+        "mx-connect": "github:dragoangel/zone-mta-mx-connect#a18a18c",
         "nodemailer": "10.6.6",
         "npmlog": "7.0.1",
         "prom-client": "15.1.3",
