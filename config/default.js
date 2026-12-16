@@ -320,7 +320,11 @@ module.exports = {
 
         // hardcoded user credentials for the example authentication URL 'http://localhost:12080/test-auth'
         user: 'zone', // username for the static example auth url
-        pass: 'test' // password for the static example auth url
+        pass: 'test', // password for the static example auth url
+
+        // if true, every route except /health, /ready and /metrics requires HTTP Basic Auth with user and pass above.
+        // The API refuses to start with it enabled and the example credentials
+        basicAuth: false
     },
 
     // Data channel server for retrieving info about messages to be delivered
