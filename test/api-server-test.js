@@ -107,3 +107,12 @@ test('Send API does not expose internal queue errors', (_t, finishTest) => {
         }
     })();
 });
+
+test('Health check answers 503 until the queue is set, then 200', async () => {
+    let api = new APIServer();
+
+    assert.deepStrictEqual(await invoke(api, 'gethealth'), { statusCode: 503, body: { status: 'starting' } });
+
+    api.setQueue({});
+    assert.deepStrictEqual(await invoke(api, 'gethealth'), { statusCode: 200, body: { status: 'ok' } });
+});

@@ -506,6 +506,16 @@ With the result
 }
 ```
 
+#### Health check
+
+The API answers whether the instance has finished starting up
+
+```bash
+curl http://localhost:8080/health
+```
+
+The response is `200` with `{"status": "ok"}` once the queue is initialized, and `503` with `{"status": "starting"}` before that.
+
 #### Metrics for Prometheus
 
 ZoneMTA automatically collects and exposes metrics for [Prometheus](https://prometheus.io/)
