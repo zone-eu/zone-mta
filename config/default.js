@@ -93,7 +93,9 @@ module.exports = {
         // or a 5xx response fails the attempt as temporary (454)
         'core/http-auth': {
             enabled: false, // 'receiver'
-            url: 'http://localhost:12080/test-auth'
+            url: 'http://localhost:12080/test-auth',
+            // ms without an answer before the attempt fails as temporary (454)
+            timeout: 5000
         },
 
         // Validate message dropped to the API

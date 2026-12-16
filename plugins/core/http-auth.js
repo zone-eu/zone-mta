@@ -16,7 +16,7 @@ module.exports.init = function(app, done) {
         urlparts.auth = (auth.username || '') + ':' + (auth.password || '');
 
         let returned = false;
-        let req = fetch(urllib.format(urlparts));
+        let req = fetch(urllib.format(urlparts), { timeout: app.config.timeout });
 
         req.on('data', () => false); // ignore response data
         req.once('error', err => {
