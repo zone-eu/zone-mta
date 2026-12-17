@@ -37,7 +37,7 @@ process.on('uncaughtException', err => {
         _error: err && err.message
     });
     // the process state can not be trusted, so take no new sessions or messages while the exit flush runs
-    stopIntake();
+    stopIntake(() => false);
     exitAfterFlush(1);
 });
 let clientId = argv.interfaceId || crypto.randomBytes(10).toString('hex');
@@ -236,25 +236,29 @@ queueClient.connect(err => {
     });
 });
 
-let closePendingSockets = () => {
-    pendingSockets.forEach(pending => closeSocket(pending, '421 Server shutting down'));
-    pendingSockets.clear();
-};
-
-// Refuses new sockets and new mail transactions, without waiting for open sessions
-let stopIntake = () => {
+// Refuses new sockets and new mail transactions. onDrained runs once the open sessions are done.
+let stopIntake = onDrained => {
     if (closing) {
         return;
     }
     closing = true;
-    closePendingSockets();
-    if (smtpServer) {
-        try {
-            // sets `closing` on the interface, which rejects new mail transactions on open sessions
-            smtpServer.close(() => false);
-        } catch (err) {
-            log.error('SMTP/' + currentInterface + '/' + process.pid, 'Failed to close SMTP server. %s', err.message);
-        }
+
+    // Sockets already handed to this process but not yet promoted to an SMTP session
+    // are not in smtp-server's connections Set. They cannot be drained reliably, so
+    // close them before deciding whether the worker is idle.
+    pendingSockets.forEach(pending => closeSocket(pending, '421 Server shutting down'));
+    pendingSockets.clear();
+
+    if (!smtpServer) {
+        return onDrained();
+    }
+    try {
+        // close() sets `closing` on the interface before draining, which makes it reject
+        // new connections and new mail transactions on the sessions that are still open.
+        smtpServer.close(onDrained);
+    } catch (err) {
+        log.error(logName, 'Failed to close SMTP server. %s', err.message);
+        onDrained();
     }
 };
 
@@ -268,30 +272,22 @@ process.on('message', (m, socket) => {
         if (closing) {
             return;
         }
-        closing = true;
-
-        // Sockets already handed to this process but not yet promoted to an SMTP session
-        // are not in smtp-server's connections Set. They cannot be drained reliably, so
-        // close them before deciding whether the worker is idle.
-        closePendingSockets();
-
-        if (!smtpServer) {
-            return exitAfterFlush(0);
+        let draining = !!smtpServer;
+        if (draining) {
+            log.info(logName, 'Received shutdown from master, draining SMTP sessions');
+            // leave exitFlushTimeout for the exit flush before the master force closes
+            setTimeout(() => {
+                log.info(logName, 'Shutdown timeout, exiting with SMTP sessions still open');
+                exitAfterFlush(0);
+            }, timeouts.drainTimeout).unref();
         }
-
-        log.info('SMTP/' + currentInterface + '/' + process.pid, 'Received shutdown from master, draining SMTP sessions');
-
-        // leave exitFlushTimeout for the exit flush before the master force closes
-        setTimeout(() => {
-            log.info('SMTP/' + currentInterface + '/' + process.pid, 'Shutdown timeout, exiting with SMTP sessions still open');
-            exitAfterFlush(0);
-        }, timeouts.drainTimeout).unref();
-        // close() sets `closing` on the interface before draining, which makes it reject
-        // new connections and new mail transactions on the sessions that are still open.
-        return smtpServer.close(() => {
-            log.info('SMTP/' + currentInterface + '/' + process.pid, 'Graceful shutdown, draining complete, exiting');
+        stopIntake(() => {
+            if (draining) {
+                log.info(logName, 'Graceful shutdown, draining complete, exiting');
+            }
             exitAfterFlush(0);
         });
+        return;
     }
 
     if (m === 'socket') {
