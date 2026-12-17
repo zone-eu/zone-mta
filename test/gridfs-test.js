@@ -35,3 +35,18 @@ test('GridFS scopes both contentType fields to message uploads', async () => {
     assert.equal(message.metadata.contentType, 'message/rfc822');
     assert.equal(documents.get('other').contentType, undefined);
 });
+
+test('GridFS chunk size accepts whole numbers from 64 KiB to 4 MiB', () => {
+    const { chunkSizeBytes, DEFAULT_CHUNK_SIZE } = openMessageUploadStream;
+    assert.equal(DEFAULT_CHUNK_SIZE, 255 * 1024);
+    assert.equal(chunkSizeBytes(undefined), DEFAULT_CHUNK_SIZE);
+    assert.equal(chunkSizeBytes(''), DEFAULT_CHUNK_SIZE);
+    assert.equal(chunkSizeBytes(64 * 1024), 64 * 1024);
+    assert.equal(chunkSizeBytes(4 * 1024 * 1024), 4 * 1024 * 1024);
+    // environment variables arrive as text
+    assert.equal(chunkSizeBytes(' 1048576 '), 1048576);
+
+    for (const value of [64 * 1024 - 1, 4 * 1024 * 1024 + 1, 100000.5, -262144, 0, 'big', '1e400', true, {}, NaN]) {
+        assert.equal(chunkSizeBytes(value), DEFAULT_CHUNK_SIZE, String(value));
+    }
+});

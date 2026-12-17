@@ -58,6 +58,7 @@ module.exports = {
 
         // GridFS chunk size. Larger chunks mean fewer chunk documents per message, each an insert,
         // an index entry and an oplog entry, at the cost of one chunk buffer per open upload in worker memory
+        // A whole number of bytes from 64 KiB to 4 MiB, anything else uses the default 255 KiB
         gfsChunkSizeBytes: 255 * 1024,
         // Maximum number of MIME parts in a message, a message with more is rejected
         maxChildNodes: 1000,
