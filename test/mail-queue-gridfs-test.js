@@ -497,9 +497,8 @@ test('delete takes over an upload marker instead of colliding with it', (_t, fin
     });
 });
 
-test('collection runs even when the age-based GC is disabled', (_t, finishTest) => {
-    // disableGC means "do not remove old data". An interrupted operation is not old data, and
-    // leaving it gated would let the marker collection grow with nothing to drain it.
+test('nothing is collected when the GC is disabled', (_t, finishTest) => {
+    // disableGC means nothing is removed, interrupted uploads and deletes included
     let state = {
         files: [],
         chunks: [{ files_id: 'a', n: 0 }],
@@ -510,8 +509,9 @@ test('collection runs even when the age-based GC is disabled', (_t, finishTest) 
     queue
         .clearGarbage()
         .then(() => {
-            assert.equal(state.chunks.length, 0);
-            assert.equal(state.pending.length, 0);
+            assert.equal(state.chunks.length, 1);
+            assert.equal(state.pending.length, 1);
+            assert.equal(state.pending[0].collecting, undefined);
             finishTest();
         })
         .catch(err => {
