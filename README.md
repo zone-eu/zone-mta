@@ -191,11 +191,11 @@ Messages might get lost if the database gets into a corrupted state and it is no
 
 ### Graceful shutdown
 
-On SIGTERM or SIGINT the master stops accepting connections and tells the child processes to finish the work they have in hand: child processes that accept SMTP connections finish their open sessions without starting new mail transactions, and child processes that handle delivery finish their current deliveries. Whatever is still running when `shutdownTimeout` (25 seconds by default) runs out is cut off. The client of a cut SMTP session sends the message again later, and a cut delivery is retried from the start, so a large message is transferred again in full.
+On SIGTERM or SIGINT the master stops accepting connections and tells the child processes to finish the work they have in hand: child processes that accept SMTP connections finish their open sessions without starting new mail transactions, and child processes that handle delivery finish their current deliveries. Whatever is still running when `shutdownTimeout` (10 seconds by default) runs out is cut off. The client of a cut SMTP session sends the message again later, and a cut delivery is retried from the start, so a large message is transferred again in full.
 
 Raise `shutdownTimeout` to cut fewer sessions, for example when large messages or slow MX servers need longer than that. Keep it below the grace period of your service manager or orchestrator (for example `TimeoutStopSec` in systemd, the `docker stop` timeout, `terminationGracePeriodSeconds` in Kubernetes), which kills the process when that runs out.
 
-Before a process exits it gives the `process:exit` plugin hooks and its GELF messages up to `exitFlushTimeout` (5 seconds by default) to send what they hold. The children stop their work that much before `shutdownTimeout`, so the flush fits. `exitFlushTimeout` is held to a third of `shutdownTimeout`.
+Before a process exits it gives the `process:exit` plugin hooks and its GELF messages up to `exitFlushTimeout` (3 seconds by default) to send what they hold. The children stop their work that much before `shutdownTimeout`, so the flush fits. `exitFlushTimeout` is held to a third of `shutdownTimeout`.
 
 ### IP Warm-Up
 

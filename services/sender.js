@@ -73,6 +73,8 @@ process.on('uncaughtException', err => {
         _pid: process.pid,
         _error: err && err.message
     });
+    // stop taking new deliveries while the exit flush runs, the process state can not be trusted
+    stopSenders();
     exitAfterFlush(1);
 });
 log.level = 'logLevel' in zone ? zone.logLevel : config.log.level;
@@ -87,6 +89,20 @@ let closeSender = sender => {
     sender.removeAllListeners('error');
     sender.on('error', () => false);
     sender.close();
+};
+
+// Closes every sender, so none of them takes another delivery from the queue
+let stopSenders = () => {
+    closing = true;
+    senders.forEach(sender => {
+        if (!sender.closed) {
+            try {
+                closeSender(sender);
+            } catch (err) {
+                log.error(logName, 'Failed to close sender. %s', err.message);
+            }
+        }
+    });
 };
 
 // The master sends { shutdown: true } when the whole server is stopping, see

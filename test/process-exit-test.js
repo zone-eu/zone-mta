@@ -45,7 +45,15 @@ test('exitAfterFlush runs the exit flushes together, then sends GELF before exit
 });
 
 test('exitFlushTimeout is held to a third of shutdownTimeout', () => {
-    assert.deepEqual(exitTimeouts({}), { shutdownTimeout: 25000, exitFlushTimeout: 5000, drainTimeout: 20000 });
-    assert.deepEqual(exitTimeouts({ shutdownTimeout: 130000, exitFlushTimeout: 10000 }), { shutdownTimeout: 130000, exitFlushTimeout: 10000, drainTimeout: 120000 });
-    assert.deepEqual(exitTimeouts({ shutdownTimeout: 30000, exitFlushTimeout: 20000 }), { shutdownTimeout: 30000, exitFlushTimeout: 10000, drainTimeout: 20000 });
+    assert.deepEqual(exitTimeouts({}), { shutdownTimeout: 10000, exitFlushTimeout: 3000, drainTimeout: 7000 });
+    assert.deepEqual(exitTimeouts({ shutdownTimeout: 130000, exitFlushTimeout: 10000 }), {
+        shutdownTimeout: 130000,
+        exitFlushTimeout: 10000,
+        drainTimeout: 120000
+    });
+    assert.deepEqual(exitTimeouts({ shutdownTimeout: 30000, exitFlushTimeout: 20000 }), {
+        shutdownTimeout: 30000,
+        exitFlushTimeout: 10000,
+        drainTimeout: 20000
+    });
 });
