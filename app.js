@@ -113,7 +113,7 @@ startSMTPInterfaces(err => {
     if (err) {
         return exitAfterFlush(1);
     }
-    queueServer.start(err => {
+    queueServer.start((err, listening) => {
         if (err) {
             log.error('QS', 'Could not start Queue server');
             log.loggelf({
@@ -127,7 +127,11 @@ startSMTPInterfaces(err => {
             log.error('QS', err);
             return exitAfterFlush(2);
         }
-        log.info('QS', 'Queue server started');
+        if (listening) {
+            log.info('QS', 'Queue server started');
+        } else {
+            log.info('QS', 'Queue server not started, no SMTP interface or queue processing on this instance needs it');
+        }
 
         // Starts the API HTTP REST server that is used by sending processes to fetch messages from the queue
         apiServer.start(err => {
