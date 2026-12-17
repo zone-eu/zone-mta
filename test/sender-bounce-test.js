@@ -148,6 +148,19 @@ test('A deferred delivery waits as long as the retry schedule of the delivery, t
     assert.equal(await deferTtl(false, makeDelivery()), config.queue.deferTimes[0]);
     assert.equal(await deferTtl([1000], makeDelivery()), 1000);
     assert.equal(await deferTtl([1000], makeDelivery({ deferTimes: [2000] })), 2000);
+    // an unusable schedule from a plugin is ignored
+    assert.equal(await deferTtl([1000], makeDelivery({ deferTimes: [2000, 'soon'] })), 1000);
+
+    // queue.deferTimes from the environment or the command line is text
+    let { deferTimes } = config.queue;
+    try {
+        config.queue.deferTimes = '3000,4000';
+        assert.equal(await deferTtl(false, makeDelivery()), 3000);
+        config.queue.deferTimes = 'soon';
+        assert.equal(await deferTtl(false, makeDelivery()), deferTimes[0]);
+    } finally {
+        config.queue.deferTimes = deferTimes;
+    }
 });
 
 test('A delivery that runs out of its zone retry schedule is bounced and removed', async () => {

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { toInteger, toBoolean, toText } = require('../lib/config-values');
+const { toInteger, toIntegerList, toBoolean, toText } = require('../lib/config-values');
 
 test('toInteger keeps valid whole numbers and numeric strings', () => {
     assert.equal(toInteger(5000, 1), 5000);
@@ -21,6 +21,18 @@ test('toInteger honours min and max', () => {
     assert.equal(toInteger(10, 7, { max: 9 }), 7);
     assert.equal(toInteger(9, 7, { max: 9 }), 9);
     assert.equal(toInteger(3, 7, { min: 4 }), 7);
+});
+
+test('toIntegerList reads arrays and comma separated text', () => {
+    assert.deepEqual(toIntegerList([60000, '120000'], false), [60000, 120000]);
+    assert.deepEqual(toIntegerList('60000, 120000', false), [60000, 120000]);
+    assert.deepEqual(toIntegerList('5', false), [5]);
+});
+
+test('toIntegerList falls back to the default when any entry is unusable', () => {
+    for (let value of [undefined, null, '', [], 'abc', '60000,', '60000,abc', [60000, 0], [60000, -1], [1.5], 60000, {}]) {
+        assert.equal(toIntegerList(value, false), false, `value ${JSON.stringify(value)}`);
+    }
 });
 
 test('toBoolean reads booleans and their text forms', () => {
