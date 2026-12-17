@@ -13,6 +13,20 @@ function listen(server, host, port) {
     return new Promise(resolve => server.listen(port || 0, host || '127.0.0.1', () => resolve((server.server || server).address().port)));
 }
 
+// The tests with two MX hosts need a second loopback address: Linux has all of 127/8, macOS
+// only 127.0.0.1 unless an alias is added (sudo ifconfig lo0 alias 127.0.0.2)
+let secondLoopback;
+function hasSecondLoopback() {
+    if (!secondLoopback) {
+        secondLoopback = new Promise(resolve => {
+            let probe = net.createServer();
+            probe.once('error', () => resolve(false));
+            probe.listen(0, '127.0.0.2', () => probe.close(() => resolve(true)));
+        });
+    }
+    return secondLoopback;
+}
+
 // Two MX hosts of example.com on the same port, the first one preferred
 function mxList() {
     return [
@@ -138,7 +152,10 @@ test('Do not back off a server that completes the handshake and rejects the logi
     }
 });
 
-test('Try the next MX when one drops the connection', async () => {
+test('Try the next MX when one drops the connection', async t => {
+    if (!(await hasSecondLoopback())) {
+        return t.skip('127.0.0.2 is not available');
+    }
     let dropped = 0;
     let first = net.createServer(socket => {
         dropped++;
@@ -161,7 +178,10 @@ test('Try the next MX when one drops the connection', async () => {
     }
 });
 
-test('Back off the domain when every MX drops the connection', async () => {
+test('Back off the domain when every MX drops the connection', async t => {
+    if (!(await hasSecondLoopback())) {
+        return t.skip('127.0.0.2 is not available');
+    }
     let connections = 0;
     let drop = socket => {
         connections++;
@@ -194,7 +214,10 @@ function greet(reply) {
     return server;
 }
 
-test('Try the next MX when one refuses the session with 5xx', async () => {
+test('Try the next MX when one refuses the session with 5xx', async t => {
+    if (!(await hasSecondLoopback())) {
+        return t.skip('127.0.0.2 is not available');
+    }
     let first = greet('554 5.3.2 mx1.example.com is not accepting mail');
     let port = await listen(first, '127.0.0.1');
     let second = new SMTPServer({ disabledCommands: ['STARTTLS'], authOptional: true, logger: false });
@@ -211,7 +234,10 @@ test('Try the next MX when one refuses the session with 5xx', async () => {
     }
 });
 
-test('Leave a 5xx refusal from every MX to the bounce rules', async () => {
+test('Leave a 5xx refusal from every MX to the bounce rules', async t => {
+    if (!(await hasSecondLoopback())) {
+        return t.skip('127.0.0.2 is not available');
+    }
     let first = greet('554 5.3.2 mx1.example.com is not accepting mail');
     let port = await listen(first, '127.0.0.1');
     let second = greet('554 5.3.2 mx2.example.com is not accepting mail');
@@ -231,7 +257,10 @@ test('Leave a 5xx refusal from every MX to the bounce rules', async () => {
     }
 });
 
-test('Report a refusal about the sending address over a later one', async () => {
+test('Report a refusal about the sending address over a later one', async t => {
+    if (!(await hasSecondLoopback())) {
+        return t.skip('127.0.0.2 is not available');
+    }
     let first = greet('554 5.7.1 Service unavailable; Client host [192.0.2.1] blocked using zen.spamhaus.org');
     let port = await listen(first, '127.0.0.1');
     let second = greet('421 4.3.2 Service not available, try again later');
