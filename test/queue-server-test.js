@@ -137,3 +137,54 @@ test('a delivery found after its client disconnected is released at once', () =>
     finish();
     assert.deepStrictEqual(released, ['sender-gone', 'sender-gone', 'sender-empty']);
 });
+
+test('PUSH with a malformed filesId is refused without throwing', async () => {
+    let original = Object.assign({}, config.queueServer);
+    Object.assign(config.queueServer, { enabled: false, port: 0, host: '127.0.0.1' });
+
+    let queueServer = new QueueServer();
+    let pushed = [];
+    queueServer.setQueue({ push: (id, envelope, callback, filesId) => pushed.push({ id, filesId }) && callback() });
+    try {
+        await new Promise((resolve, reject) => queueServer.start(err => (err ? reject(err) : resolve())));
+
+        let client = new QueueClient({ host: '127.0.0.1', port: queueServer.server.server.address().port });
+        let responses = new Map();
+        let waiting = new Map();
+        client.onData = (data, next) => {
+            next();
+            responses.set(data.req, data);
+            if (waiting.has(data.req)) {
+                waiting.get(data.req)(data);
+            }
+        };
+        await new Promise((resolve, reject) => client.connect(err => (err ? reject(err) : resolve())));
+        let request = (req, filesId) =>
+            new Promise(resolve => {
+                waiting.set(req, resolve);
+                client.send({ cmd: 'PUSH', req, id: 'msg' + req, envelope: {}, filesId });
+            });
+
+        for (let [req, filesId] of [
+            [1, 'not-an-object-id'],
+            [2, { $oid: 'x' }],
+            [3, '0123456789ab']
+        ]) {
+            assert.strictEqual((await request(req, filesId)).error, 'Invalid filesId');
+        }
+        assert.strictEqual((await request(4, '0123456789abcdef01234567')).response, true);
+        assert.strictEqual((await request(5)).response, true);
+
+        assert.deepStrictEqual(
+            pushed.map(entry => [entry.id, entry.filesId && String(entry.filesId)]),
+            [
+                ['msg4', '0123456789abcdef01234567'],
+                ['msg5', null]
+            ]
+        );
+        client.close();
+    } finally {
+        await new Promise(resolve => queueServer.close(() => resolve()));
+        Object.assign(config.queueServer, original);
+    }
+});
