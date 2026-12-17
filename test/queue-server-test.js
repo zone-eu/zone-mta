@@ -67,3 +67,28 @@ test('queue server accepts receiver connections when queue processing is disable
         Object.assign(config.queueServer, original);
     }
 });
+
+test('queue server does not listen when no SMTP interface or queue processing needs it', async () => {
+    let original = Object.assign({}, config.queueServer);
+    let originalInterfaces = config.smtpInterfaces;
+    Object.assign(config.queueServer, { enabled: false, port: 0, host: '127.0.0.1' });
+    config.smtpInterfaces = { feeder: { enabled: false }, other: { enabled: false } };
+
+    let queueServer = new QueueServer();
+    try {
+        let listening = await new Promise((resolve, reject) => queueServer.start((err, result) => (err ? reject(err) : resolve(result))));
+        assert.strictEqual(listening, false);
+        assert.strictEqual(queueServer.server.server.listening, false);
+
+        // either one is enough to need it
+        config.smtpInterfaces.other.enabled = true;
+        assert.strictEqual(QueueServer.isNeeded(), true);
+        config.smtpInterfaces.other.enabled = false;
+        config.queueServer.enabled = true;
+        assert.strictEqual(QueueServer.isNeeded(), true);
+    } finally {
+        await new Promise(resolve => queueServer.close(() => resolve()));
+        Object.assign(config.queueServer, original);
+        config.smtpInterfaces = originalInterfaces;
+    }
+});

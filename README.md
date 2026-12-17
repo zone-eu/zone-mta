@@ -283,6 +283,8 @@ queueServer: {
 
 Such an instance accepts mail over SMTP and the HTTP API, routes and queues it and runs garbage collection, but spawns no sender processes. Delivery instances keep the default `true` and pick up what the intake instances queue. Intake and delivery then scale on their own, and a slow or blocked delivery side does not cost intake capacity.
 
+The queue server (`queueServer.port`) is still started for the receiver processes of the SMTP interfaces. An instance that also has every SMTP interface disabled, for example one that only serves the HTTP API, does not start it, so it can run on the same host as another instance without a port conflict.
+
 #### Instances that are gone
 
 A delivery that an instance has locked or deferred stays with that instance: only that `instanceId` releases its locks and retries it. If an `instanceId` never comes back, for example after a StatefulSet was scaled down or a host was replaced under a new name, its deliveries stay in the queue until they expire.
