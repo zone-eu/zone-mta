@@ -17,13 +17,14 @@ module.exports.init = function (app, done) {
         // sees the verdict. Ending it at the end of the data let a slow answer arrive after the
         // message had been queued unscanned.
         let scanned = false;
-        let sourceEnded = false;
-        let destinationEnded = false;
         let endDestination = () => {
-            if (scanned && sourceEnded && !destinationEnded) {
-                destinationEnded = true;
+            if (scanned && clamStream.writableEnded && !destination.writableEnded) {
                 destination.end();
             }
+        };
+        let finishSource = () => {
+            clamStream.end();
+            endDestination();
         };
 
         clamavClient(app.config.port, app.config.host, clamStream, (err, response) => {
@@ -35,9 +36,7 @@ module.exports.init = function (app, done) {
             if (err) {
                 app.logger.error('Clamav', '%s RESULTS error="%s"', envelope.id, err.message);
                 envelope.virusScanError = err.message;
-                return endDestination();
-            }
-            if (response) {
+            } else if (response) {
                 envelope.virus = response;
                 app.logger.info('Clamav', '%s RESULTS clean=%s response="%s"', envelope.id, response.clean ? 'yes' : 'no', response.response);
 
@@ -65,9 +64,7 @@ module.exports.init = function (app, done) {
             let chunk = source.read();
             if (chunk === null) {
                 if (finished) {
-                    clamStream.end();
-                    sourceEnded = true;
-                    endDestination();
+                    finishSource();
                 }
                 reading = false;
                 return;
@@ -112,9 +109,7 @@ module.exports.init = function (app, done) {
             if (reading) {
                 return;
             }
-            clamStream.end();
-            sourceEnded = true;
-            endDestination();
+            finishSource();
         });
     });
 

@@ -60,17 +60,16 @@ module.exports = (port, host, stream, done) => {
         }
     });
 
-    socket.connect(
-        port,
-        host,
-        () => {
-            socket.setTimeout(10 * 1000);
-            let client = new ClamStream();
-            stream.on('end', () => false);
-            stream.on('error', callback);
-            stream.pipe(client).pipe(socket);
-        }
-    );
+    // also bounds the connect itself, a clamd host that drops packets would otherwise hold the
+    // message for the OS connect timeout
+    socket.setTimeout(10 * 1000);
+    socket.connect(port, host, () => {
+        socket.setTimeout(10 * 1000);
+        let client = new ClamStream();
+        stream.on('end', () => false);
+        stream.on('error', callback);
+        stream.pipe(client).pipe(socket);
+    });
 
     socket.on('readable', () => {
         let chunk;
