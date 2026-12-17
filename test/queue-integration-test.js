@@ -691,6 +691,40 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await deliveries.deleteMany({ id: 'fresh' });
     });
 
+    await t.test('Garbage collection removes expired deliveries without a bounce when bounceExpired is off', async () => {
+        for (let id of ['silent', 'failed']) {
+            await invoke(queue, 'store', id, Readable.from([Buffer.from('expired message')]));
+            await invoke(queue, 'setMeta', id, { from: 'sender@example.com', headers: [] });
+        }
+        await deliveries.insertMany([
+            { _id: ObjectId.createFromTime(1), id: 'silent', seq: '001', recipient: 'rcpt@example.net', locked: false },
+            // a delivery that failed for good still gets the bounce it is waiting for
+            {
+                _id: ObjectId.createFromTime(2),
+                id: 'failed',
+                seq: '001',
+                recipient: 'rcpt@example.net',
+                locked: false,
+                _bounce: { category: 'recipient', response: '550 5.1.1 User unknown', time: Date.now() }
+            }
+        ]);
+
+        let bouncedBefore = bounced.length;
+        options.bounceExpired = 'false';
+        try {
+            await queue.clearGarbage();
+        } finally {
+            delete options.bounceExpired;
+        }
+
+        assert.equal(await invoke(queue, 'getDelivery', 'silent', '001'), false);
+        assert.equal(await invoke(queue, 'getDelivery', 'failed', '001'), false);
+        assert.deepEqual(
+            bounced.slice(bouncedBefore).map(bounce => bounce.id),
+            ['failed']
+        );
+    });
+
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {
         const records = [{ priority: 10, exchange: 'mx.' + domain }];
         await invoke(dns.internalCache, 'set', dnsKey, records);
