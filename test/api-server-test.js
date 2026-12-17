@@ -7,6 +7,8 @@ const config = require('@zone-eu/wild-config');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
 const readiness = require('../lib/readiness');
+const db = require('../lib/db');
+const EventEmitter = require('events');
 
 function invoke(api, routeName, body) {
     return new Promise((resolve, reject) => {
@@ -217,5 +219,31 @@ test('Readiness answers 503 until the queue is set and while a component is not 
     });
 
     readiness.set('main', 'backend', true);
+    assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 200, body: { status: 'ok' } });
+});
+
+test('Readiness answers 503 while MongoDB or Redis is unreachable', async t => {
+    let api = new APIServer();
+    api.setQueue({});
+    let originalRedis = db.redis;
+    t.after(() => {
+        db.redis = originalRedis;
+    });
+
+    db.redis = { status: 'reconnecting' };
+    assert.deepStrictEqual(await invoke(api, 'getready'), {
+        statusCode: 503,
+        body: { status: 'not ready', components: [{ name: 'redis', reason: 'reconnecting' }] }
+    });
+    db.redis = { status: 'ready' };
+
+    let client = new EventEmitter();
+    db.trackMongoClient(client);
+    client.emit('topologyDescriptionChanged', { newDescription: { hasDataBearingServers: false } });
+    assert.deepStrictEqual(await invoke(api, 'getready'), {
+        statusCode: 503,
+        body: { status: 'not ready', components: [{ name: 'mongodb', reason: 'no reachable server' }] }
+    });
+    client.emit('topologyDescriptionChanged', { newDescription: { hasDataBearingServers: true } });
     assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 200, body: { status: 'ok' } });
 });
