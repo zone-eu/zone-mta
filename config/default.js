@@ -432,6 +432,10 @@ module.exports = {
             // Use it if you can not use IPv6
             ignoreIPv6: true,
 
+            // If true then this instance routes and queues messages for this zone but runs no
+            // sender processes for it, delivery is left to other instances that share the database
+            disabledDelivery: false,
+
             // How many child processes to run for this zone
             processes: 1,
             // How many parallel connections to open for this Sending Zone per process.
