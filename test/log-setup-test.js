@@ -1,9 +1,11 @@
 'use strict';
 
+const test = require('node:test');
+const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
 const path = require('path');
 
-module.exports['Log lines from concurrent processes are not merged or split'] = test => {
+test('Log lines from concurrent processes are not merged or split', async () => {
     const child = spawn(process.execPath, [path.join(__dirname, 'fixtures', 'log-lines.js')], {
         stdio: ['ignore', 'ignore', 'pipe']
     });
@@ -14,14 +16,11 @@ module.exports['Log lines from concurrent processes are not merged or split'] = 
         output += chunk;
     });
 
-    child.on('close', () => {
-        const lines = output.split('\n').filter(line => line);
-        const broken = lines.filter(
-            line => !/^info Sender\/test\/\d+ id=\d+ ACCEPTED from=sender@example\.com to=rcpt@example\.com$/.test(line)
-        );
+    await new Promise(resolve => child.on('close', resolve));
 
-        test.equal(lines.length, 4 * 500);
-        test.deepEqual(broken.slice(0, 5), []);
-        test.done();
-    });
-};
+    const lines = output.split('\n').filter(line => line);
+    const broken = lines.filter(line => !/^info Sender\/test\/\d+ id=\d+ ACCEPTED from=sender@example\.com to=rcpt@example\.com$/.test(line));
+
+    assert.equal(lines.length, 4 * 500);
+    assert.deepEqual(broken.slice(0, 5), []);
+});
