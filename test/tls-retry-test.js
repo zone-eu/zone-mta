@@ -37,7 +37,9 @@ test('Retry reduced ClientHello only once for TLS handshake errors', () => {
 });
 
 test('Recognize mxConnect-generated network timeouts', () => {
-    let timeoutErr = new Error('Network error when connecting to MX server mx.example[192.0.2.1] for example.com: Connection timed out when connecting to MX server');
+    let timeoutErr = new Error(
+        'Network error when connecting to MX server mx.example[192.0.2.1] for example.com: Connection timed out when connecting to MX server'
+    );
     timeoutErr.category = 'network';
     timeoutErr.temporary = true;
     timeoutErr.response = 'Network error: Connection timed out when connecting to MX server';
@@ -74,4 +76,12 @@ test('Only downgrade STARTTLS to plaintext when TLS is not policy-required', () 
     assert.ok(!tlsRetry.shouldRetryWithoutTls(false, false, true, tlsErr));
     assert.ok(!tlsRetry.shouldRetryWithoutTls(true, false, false, tlsErr));
     assert.ok(!tlsRetry.shouldRetryWithoutTls(false, true, false, tlsErr));
+});
+
+test('A connection reset during the TLS handshake as nodemailer reports it is retried', () => {
+    // nodemailer 10 sets code ESOCKET and keeps ECONNRESET in originalCode
+    let err = Object.assign(new Error('read ECONNRESET'), { code: 'ESOCKET', originalCode: 'ECONNRESET' });
+    assert.equal(tlsRetry.isTlsRetryError(err), true);
+    assert.equal(tlsRetry.isTlsFallbackError(err), true);
+    assert.equal(tlsRetry.isTlsRetryError(Object.assign(new Error('socket closed'), { code: 'ESOCKET' })), false);
 });
