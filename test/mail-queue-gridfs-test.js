@@ -1190,6 +1190,54 @@ for (let failureAt of ['deleteOne', 'findOne']) {
     });
 }
 
+test('a release that finds another delivery after all clears its delete marker', (_t, finishTest) => {
+    let state = {
+        files: [{ _id: 'a', filename: 'message 1' }],
+        chunks: [{ files_id: 'a' }],
+        pending: [],
+        queue: [{ id: '1', seq: '001' }]
+    };
+    let { queue } = makeQueue(state, { collection: 'deliveries' });
+    let collection = queue.mongodb.collection;
+    queue.mongodb.collection = name => {
+        let result = collection(name);
+        if (name === 'deliveries') {
+            let findOne = result.findOne;
+            result.findOne = async (query, ...rest) => {
+                let found = await findOne(query, ...rest);
+                if (query.seq) {
+                    // the check found no other delivery, then one of the same message is inserted
+                    state.queue.push({ id: '1', seq: '002' });
+                }
+                return found;
+            };
+        }
+        return result;
+    };
+    let timers = captureTimers();
+    queue.releaseDelivery({ id: '1', seq: '001' }, (err, removed) => {
+        assert.ifError(err);
+        assert.equal(removed, false);
+        assert.equal(state.pending.length, 0);
+        timers.tick();
+        timers.restore();
+        // nothing is left for the collector to take the queued delivery and its body with
+        queue.mongodb.collection = collection;
+        queue
+            .collectPendingGridfs()
+            .then(() => {
+                assert.deepEqual(
+                    state.queue.map(row => row.seq),
+                    ['002']
+                );
+                assert.equal(state.files.length, 1);
+                assert.equal(state.chunks.length, 1);
+                finishTest();
+            })
+            .catch(finishTest);
+    });
+});
+
 test('only the last release of a message writes a marker', (_t, finishTest) => {
     let state = {
         files: [{ _id: 'a', filename: 'message 1' }],
