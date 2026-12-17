@@ -906,7 +906,15 @@ By default is called as `mail.files`.
 
 ### Indexes
 
-The indexes are listed in `indexes.yaml` and set up when an instance starts. An index whose keys or options differ from its entry is dropped and built again, and an entry marked with `drop: true` removes the index. The `version` in `indexes.yaml` is raised when an index changes or is dropped, not when one is added, and the `<queue collection>.schema` collection keeps the highest version that has set up the database. An instance with a lower version leaves the indexes alone, so during a rolling upgrade an instance that is not upgraded yet does not revert the change. After a downgrade the indexes stay as the newer version left them.
+The indexes are listed in `indexes.yaml` and created when an instance starts. An index that already exists is left as it is, and no index is ever dropped or rebuilt automatically, as rebuilding an index on a large queue collection can stall the queue. When the keys of an index change, the new layout gets a new name and the old index stays in place for instances that are not upgraded yet.
+
+The claim index `search_next` has been replaced by `search_next_v2`, which puts the `queued` range after the equality fields so that claiming a delivery no longer reads rows it cannot claim. Once every instance runs a version that creates `search_next_v2`, drop the old index manually. With the default queue collection name `zone-queue` (set by `queue.collection`):
+
+```
+mongosh "mongodb://127.0.0.1:27017/zone-mta" --eval 'db.getCollection("zone-queue").dropIndex("search_next")'
+```
+
+Until then both indexes are kept up to date on every write.
 
 ## License
 

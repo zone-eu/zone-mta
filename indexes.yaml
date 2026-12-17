@@ -1,12 +1,7 @@
 ---
-# Indexes are ensured at startup. An index whose keys or options differ from its entry here is
-# dropped and built again. To remove an index, keep its entry and add `drop: true`, so that
-# databases created by earlier versions lose it too.
-# Raise version when the keys or options of an entry change or an entry gets `drop: true`. A new
-# index needs no raise: an instance that does not know it leaves it alone. The database keeps the
-# highest version that set it up, and an instance with a lower one leaves the indexes alone, so it
-# cannot revert a newer change.
-version: 1
+# Indexes are created at startup with createIndexes, which leaves an existing index alone.
+# An index is never dropped or rebuilt automatically. To change the keys of one, add it under a
+# new name and tell operators to drop the old one once every instance runs the new version.
 
 indexes:
 
@@ -74,11 +69,12 @@ indexes:
     unique: true
 
 # the queued range goes after the equality fields, so claiming a delivery skips locked rows and
-# rows of other instances instead of reading them
+# rows of other instances instead of reading them. Replaces search_next, which had queued second
+# and is left for instances that are not upgraded yet, see Indexes in README.md
 - collection: false # from variable based on .key
   key: collection
   index:
-    name: search_next
+    name: search_next_v2
     key:
       sendingZone: 1
       locked: 1
