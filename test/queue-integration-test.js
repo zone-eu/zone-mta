@@ -37,7 +37,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         gfsChunkSizeBytes: chunkSize,
         instanceId: 'queue-test',
         maxQueueTime: 60000,
-        emptyZoneCacheTtl: 7000
+        emptyZoneCacheTtl: '7000'
     };
     const queue = new MailQueue(options);
 
@@ -156,7 +156,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(delayed[0].first, retry._deferred.first);
         await invoke(queue, 'remove', id, retry.seq);
         assert.equal(await invoke(queue, 'shift', zone), false);
-        assert.equal(queue.cache.data.get('empty:' + zone).ttl, options.emptyZoneCacheTtl);
+        assert.equal(queue.cache.data.get('empty:' + zone).ttl, 7000);
         assert.equal(await invoke(queue, 'getInfo', id), false);
         assert.equal(await invoke(queue, 'getMeta', id), false);
         assert.deepEqual(await suppressionRequest('DELETE', { id: suppressed.id }), { deleted: suppressed.id });
@@ -616,7 +616,8 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
             await deliveries.deleteOne({ id });
             return rows;
         };
-        const assignedAfterOne = async (zoneConfig, globalValue) => (await deferAll({ retryFromAnyInstanceAfter: 1, ...zoneConfig }, globalValue, [{}]))[0].assigned;
+        const assignedAfterOne = async (zoneConfig, globalValue) =>
+            (await deferAll({ retryFromAnyInstanceAfter: 1, ...zoneConfig }, globalValue, [{}]))[0].assigned;
 
         try {
             assert.equal(await assignedAfterOne({}, false), options.instanceId);
@@ -625,12 +626,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
             assert.equal(await assignedAfterOne({ retryFromAnyInstance: false }, true), options.instanceId);
 
             // released only on the third attempt from this instance, and never on greylisting
-            const rows = await deferAll({ retryFromAnyInstance: true, retryFromAnyInstanceAfter: 3 }, false, [
-                {},
-                { category: 'greylist' },
-                {},
-                {}
-            ]);
+            const rows = await deferAll({ retryFromAnyInstance: true, retryFromAnyInstanceAfter: 3 }, false, [{}, { category: 'greylist' }, {}, {}]);
             assert.deepEqual(
                 rows.map(row => [row.assigned, row._deferred.instanceAttempts]),
                 [
