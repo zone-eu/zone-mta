@@ -377,6 +377,8 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         sendingZone.sendingZonelist.set('short', { maxQueueTime: 1000 });
         sendingZone.sendingZonelist.set('kept', { maxQueueTime: 0 });
         sendingZone.sendingZonelist.set('global', { maxQueueTime: false });
+        // config keys keep their case, deliveries store the zone name in lowercase
+        sendingZone.sendingZonelist.set('Mixed', { maxQueueTime: 1000 });
         // distinct ids created at a given second
         const at = seconds => ObjectId.createFromHexString(seconds.toString(16).padStart(8, '0') + randomUUID().replace(/-/g, '').slice(0, 16));
         const recent = () => at(Math.round(Date.now() / 1000) - 10);
@@ -387,13 +389,14 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
             ['global', recent],
             ['global', old],
             // a zone that is no longer configured falls back to the global maxQueueTime
-            ['removed', old]
+            ['removed', old],
+            ['mixed', recent]
         ];
         try {
             await deliveries.insertMany(rows.map(([zone, _id], i) => ({ _id: _id(), id: 'zones' + i, seq: '001', sendingZone: zone, locked: false })));
             await queue.clearGarbage();
         } finally {
-            ['short', 'kept', 'global'].forEach(zone => sendingZone.sendingZonelist.delete(zone));
+            ['short', 'kept', 'global', 'Mixed'].forEach(zone => sendingZone.sendingZonelist.delete(zone));
         }
 
         const left = (await deliveries.find({ id: /^zones/ }).toArray()).map(row => row.id).sort();
