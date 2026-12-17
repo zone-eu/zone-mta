@@ -6,7 +6,7 @@ const child_process = require('node:child_process');
 
 const config = require('@zone-eu/wild-config');
 const Headers = require('@zone-eu/mailsplit').Headers;
-const { SendingZone, findByHeaders } = require('../lib/sending-zone');
+const { SendingZone, findByHeaders, getDeferTimes, getMaxQueueTime } = require('../lib/sending-zone');
 const log = require('npmlog');
 
 test('#speedometer spaces sequential deliveries evenly', () => {
@@ -155,4 +155,67 @@ test('An instance that takes back a delivery it released tries another address',
     // an address the instance no longer has is never used
     let reconfigured = new SendingZone('reconfigured', { pool: ['192.0.2.3', '192.0.2.4'] }, false);
     assert.ok(['192.0.2.3', '192.0.2.4'].includes(reconfigured.getAddress(releasedFrom('default'), false).address));
+});
+
+test('A zone reads deferTimes and maxQueueTime given as text and warns about unusable values', () => {
+    let warnings = [];
+    let originalWarn = log.warn;
+    log.warn = (...args) => warnings.push(args);
+    let zones;
+    try {
+        zones = [
+            ['text', { deferTimes: '60000, 120000', maxQueueTime: '86400000' }],
+            ['zero', { deferTimes: ['60000'], maxQueueTime: '0' }],
+            ['bad', { deferTimes: '60000,soon', maxQueueTime: '1 day' }],
+            ['negative', { deferTimes: [60000, -1], maxQueueTime: -1 }],
+            ['unset', { deferTimes: [], maxQueueTime: '' }]
+        ].map(([name, zone]) => new SendingZone(name, zone, false, {}));
+    } finally {
+        log.warn = originalWarn;
+    }
+
+    assert.deepEqual(
+        zones.map(zone => [zone.deferTimes, zone.maxQueueTime]),
+        [
+            [[60000, 120000], 86400000],
+            [[60000], 0],
+            [false, false],
+            [false, false],
+            [false, false]
+        ]
+    );
+    assert.deepEqual(
+        warnings.map(args => args[2]),
+        ['Zone "bad" deferTimes', 'Zone "bad" maxQueueTime', 'Zone "negative" deferTimes', 'Zone "negative" maxQueueTime']
+    );
+});
+
+test('queue.deferTimes and queue.maxQueueTime given as text are parsed, unusable values use the defaults', () => {
+    let warnings = [];
+    let originalWarn = log.warn;
+    let { deferTimes, maxQueueTime } = config.queue;
+    log.warn = (...args) => warnings.push(args);
+    try {
+        config.queue.deferTimes = '60000,120000';
+        assert.deepEqual(getDeferTimes(), [60000, 120000]);
+        config.queue.deferTimes = [];
+        assert.deepEqual(getDeferTimes(), []);
+        config.queue.deferTimes = '60000,later';
+        assert.deepEqual(getDeferTimes(), deferTimes);
+        assert.deepEqual(getDeferTimes(), deferTimes);
+
+        assert.equal(getMaxQueueTime('0'), 0);
+        assert.equal(getMaxQueueTime('3600000'), 3600000);
+        config.queue.maxQueueTime = 'forever';
+        assert.equal(getMaxQueueTime(), 30 * 24 * 3600 * 1000);
+    } finally {
+        log.warn = originalWarn;
+        Object.assign(config.queue, { deferTimes, maxQueueTime });
+    }
+
+    // each unusable value is reported once
+    assert.deepEqual(
+        warnings.map(args => args[2]),
+        ['queue.deferTimes', 'queue.maxQueueTime']
+    );
 });

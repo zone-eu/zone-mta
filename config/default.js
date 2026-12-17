@@ -81,7 +81,8 @@ module.exports = {
 
         // one entry per retry of a deferred delivery: how long to wait before it, in milliseconds.
         // The number of entries is the number of retries, and their sum is how long a delivery is
-        // retried before it is bounced, about 48 hours here. A zone can set its own deferTimes
+        // retried before it is bounced, about 48 hours here. A zone can set its own deferTimes.
+        // From the environment or the command line give a comma separated list, eg. "60000,300000"
         deferTimes: [
             5 /* 5 */, 7 /* 12 */, 8 /* 20 */, 25 /* 45 */, 75 /* 2h */, 120 /* 4h */, 240 /* 8h */, 240 /* 12h */, 240 /* 16h */, 240 /* 20h */, 240 /* 24h */,
             240 /* 28h */, 240 /* 32h */, 240 /* 36h */, 240 /* 40h */, 240 /* 44h */, 240 /* 48h */

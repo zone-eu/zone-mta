@@ -187,6 +187,8 @@ A deferred delivery is retried on the schedule in `queue.deferTimes`. Each entry
 
 Both are global settings under `queue`, and each Sending Zone can override either of them with the same key in its own section, `deferTimes` or `maxQueueTime`. A plugin can also set `deferTimes` on a delivery in the `sender:fetch` or `sender:responseError` hook, for example per recipient domain or per error; that schedule is used instead of the zone's.
 
+Set through the environment or the command line, a `deferTimes` list is comma separated text, for example `APPCONF_queue_deferTimes=60000,300000,900000`. Every `deferTimes` entry must be a positive whole number of milliseconds and `maxQueueTime` a whole number of milliseconds or `0`; ZoneMTA warns about an unusable value and uses the default instead, the global setting for a zone and the built-in default for the global one.
+
 ### Blacklist back-off
 
 If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for the recipient domain for `blacklist.ttl` (1 hour by default) and message is retried from a different IP. The entries are stored in MongoDB, so a restart keeps them, and they can be listed and deleted with the [Blacklist](#blacklist) API. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
