@@ -206,6 +206,8 @@ ZoneMTA is an _at-least-once delivery_ system, so messages are deleted from the 
 
 Child processes that handle actual delivery keep a TCP connection up against the master process. This connection is used as the data channel for exchanging information about deliveries. If the connection drops for any reason, all current operations are cancelled by the child and non-delivered messages are re-queued by the master. This behavior should limit the possibility of multiple deliveries of the same message. Multiple deliveries can still happen if the process or connection dies exactly on the moment when the MX server acknowledges the message and the notification does not get propagated to the master. This risk of multiple deliveries is preferred over losing messages completely.
 
+The deliveries of a sender process that crashed or lost its connection are unlocked as soon as the connection closes, including one it asked for just before, and are retried right away instead of after the hour-long lock timeout. A message the remote server had already received when the sender went away may therefore be sent again, as before, only sooner.
+
 Messages might get lost if the database gets into a corrupted state and it is not possible to recover data from it.
 
 ### Graceful shutdown
