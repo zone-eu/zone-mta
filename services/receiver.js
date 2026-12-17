@@ -197,22 +197,23 @@ queueClient.connect(err => {
 
         plugins.handler.load(() => {
             log.info('SMTP/' + currentInterface + '/' + process.pid, '%s plugins loaded', plugins.handler.loaded.length);
-        });
 
-        startSMTPInterface(currentInterface, (err, smtp) => {
-            if (err) {
-                log.error('SMTP/' + currentInterface + '/' + process.pid, 'SMTP error %s', err.message);
-                emitGelf({
-                    short_message: `${gelfCode('SMTP_ERROR')} SMTP server error`,
-                    full_message: err && err.stack ? err.stack : undefined,
-                    _logger: 'SMTP/' + currentInterface + '/' + process.pid,
-                    _interface: currentInterface,
-                    _pid: process.pid,
-                    _error: err.message
-                });
-                return process.exit(1);
-            }
-            smtpServer = smtp;
+            // sessions must not start before the analyzer and SMTP hooks are registered
+            startSMTPInterface(currentInterface, (err, smtp) => {
+                if (err) {
+                    log.error('SMTP/' + currentInterface + '/' + process.pid, 'SMTP error %s', err.message);
+                    emitGelf({
+                        short_message: `${gelfCode('SMTP_ERROR')} SMTP server error`,
+                        full_message: err && err.stack ? err.stack : undefined,
+                        _logger: 'SMTP/' + currentInterface + '/' + process.pid,
+                        _interface: currentInterface,
+                        _pid: process.pid,
+                        _error: err.message
+                    });
+                    return process.exit(1);
+                }
+                smtpServer = smtp;
+            });
         });
     });
 });
