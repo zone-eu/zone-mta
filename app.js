@@ -73,6 +73,7 @@ config.on('reload', () => {
 
 plugins.init('main');
 plugins.handler.readiness = (name, ready, reason) => readiness.set('main', name, ready, reason);
+readiness.set('main', 'plugins', false, 'loading');
 
 let startSMTPInterfaces = done => {
     let keys = Object.keys(config.smtpInterfaces || {}).filter(key => config.smtpInterfaces[key].enabled);
@@ -203,6 +204,7 @@ startSMTPInterfaces(err => {
                     plugins.handler.queue = queue;
                     plugins.handler.apiServer = apiServer;
                     plugins.handler.load(() => {
+                        readiness.set('main', 'plugins', true);
                         log.verbose('Plugins', 'Plugins loaded');
                     });
                 });
