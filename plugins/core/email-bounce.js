@@ -26,6 +26,10 @@ function getBounceSubject(bounce, isDelayed) {
 
 // The enhanced status code of the reply (RFC 3463), when its class matches the outcome
 function getStatusCode(bounce, isDelayed) {
+    if (!isDelayed && bounce.category === 'expired') {
+        // the queue gave up on the delivery, whatever the last reply said
+        return '5.4.7';
+    }
     // RFC 3464 section 2.3.4: no leading zeros in the numeric fields, a malformed code falls back
     let match = (bounce.response || '').toString().match(/^[45]\d\d[ -]([45])\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?=[\s.,;]|$)/);
     let statusClass = isDelayed ? '4' : '5';
@@ -122,6 +126,9 @@ ${bounce.response}
 
         rootNode.createChild('text/plain').setHeader('Content-Description', 'Notification').setContent(bounceContent);
 
+        // an expired delivery has no reply of its own, only the last one from a retry, if any
+        let diagnosticCode = bounce.category === 'expired' && !isDelayed ? bounce.lastResponse : bounce.response;
+
         rootNode
             .createChild('message/delivery-status')
             .setHeader('Content-Description', 'Delivery report')
@@ -139,8 +146,11 @@ Status: ${getStatusCode(bounce, isDelayed)}
                         ? `Remote-MTA: dns; ${bounce.mxHostname}
 `
                         : '') +
-                    `Diagnostic-Code: smtp; ${bounce.response}
-
+                    (diagnosticCode
+                        ? `Diagnostic-Code: smtp; ${diagnosticCode}
+`
+                        : '') +
+                    `
 `
             );
 

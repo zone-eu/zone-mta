@@ -321,6 +321,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(bounced[0].headers.getFirst('subject'), 'test');
         assert.equal(bounced[0].category, 'expired');
         assert.match(bounced[0].response, /maximum queue time, last error: 451 4\.7\.1 Try again later$/);
+        assert.equal(bounced[0].lastResponse, '451 4.7.1 Try again later');
     });
 
     await t.test('Garbage collection bounces an expired delivery with the bounce a sender could not queue', async () => {
