@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const EventEmitter = require('node:events');
 
 const QueueServer = require('../lib/queue-server');
 const QueueLocker = require('../lib/queue-locker');
@@ -91,4 +92,48 @@ test('queue server does not listen when no SMTP interface or queue processing ne
         Object.assign(config.queueServer, original);
         config.smtpInterfaces = originalInterfaces;
     }
+});
+
+test('a delivery found after its client disconnected is released at once', () => {
+    let released = [];
+    let queueServer = new QueueServer();
+    queueServer.queue = {
+        releaseLockOwner: owner => released.push(owner),
+        locks: { releaseLockOwner: () => [] }
+    };
+    let pending;
+    queueServer.findNext = (zone, lockOwner, req, callback) => {
+        pending = callback;
+    };
+
+    let client = new EventEmitter();
+    let sent = [];
+    client.send = data => sent.push(data);
+    queueServer.server.emit('client', client);
+    client.onData({ cmd: 'HELLO', id: 'sender-gone' }, () => false);
+    client.zone = { name: 'testzone' };
+    client.onData({ cmd: 'GET', req: 1 }, () => false);
+
+    client.emit('close');
+    assert.deepStrictEqual(released, ['sender-gone']);
+
+    // the GET completes with a locked delivery after the client is gone
+    pending(null, { id: '1a2b3c', seq: '001', _lock: LOCK_KEY });
+    assert.deepStrictEqual(released, ['sender-gone', 'sender-gone']);
+    assert.deepStrictEqual(sent, []);
+
+    // nothing more to release if the GET found nothing
+    let other = new EventEmitter();
+    other.send = () => false;
+    queueServer.server.emit('client', other);
+    other.onData({ cmd: 'HELLO', id: 'sender-empty' }, () => false);
+    other.zone = { name: 'testzone' };
+    let finish;
+    queueServer.findNext = (zone, lockOwner, req, callback) => {
+        finish = () => callback(null, false);
+    };
+    other.onData({ cmd: 'GET', req: 1 }, () => false);
+    other.emit('close');
+    finish();
+    assert.deepStrictEqual(released, ['sender-gone', 'sender-gone', 'sender-empty']);
 });
