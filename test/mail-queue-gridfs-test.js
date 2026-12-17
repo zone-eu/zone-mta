@@ -66,6 +66,7 @@ function fakeDb(state) {
                 return {
                     hasNext: async () => i < found.length,
                     next: async () => found[i++],
+                    toArray: async () => found.slice(i),
                     close: async () => true
                 };
             },

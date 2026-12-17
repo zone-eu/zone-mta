@@ -509,6 +509,44 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(values.length, 3 * 11);
     });
 
+    await t.test('Garbage collection reclaims the deliveries of an instance that is gone', async () => {
+        const instances = db.senderDb.collection(options.collection + '.instances');
+        const own = await instances.findOne({ _id: options.instanceId });
+        assert.ok(Date.now() - own.seen.getTime() < 60 * 1000);
+
+        const longAgo = new Date(Date.now() - 60 * 60 * 1000);
+        await instances.insertMany([
+            { _id: 'gone', seen: longAgo },
+            { _id: 'alive', seen: new Date() },
+            { _id: 'returned', seen: longAgo }
+        ]);
+        const rows = await deliveries.insertMany([
+            { id: 'reclaim', seq: '001', assigned: 'gone', locked: true, lockTime: longAgo.getTime() },
+            { id: 'reclaim', seq: '002', assigned: 'gone', locked: false, lockTime: 0 },
+            { id: 'reclaim', seq: '003', assigned: 'alive', locked: true, lockTime: longAgo.getTime() },
+            { id: 'reclaim', seq: '004', assigned: 'alive', locked: false, lockTime: 0 },
+            // locked again by an instance that came back before its heartbeat was refreshed
+            { id: 'reclaim', seq: '005', assigned: 'returned', locked: true, lockTime: Date.now() }
+        ]);
+
+        await queue.clearGarbage();
+
+        const state = async seq => {
+            const row = await deliveries.findOne({ _id: rows.insertedIds[Number(seq) - 1] });
+            return [row.assigned, row.locked];
+        };
+        assert.deepEqual(await state('001'), ['no', false]);
+        assert.deepEqual(await state('002'), ['no', false]);
+        assert.deepEqual(await state('003'), ['alive', true]);
+        assert.deepEqual(await state('004'), ['alive', false]);
+        assert.deepEqual(await state('005'), ['returned', true]);
+        assert.equal(await instances.findOne({ _id: 'gone' }), null);
+        assert.ok(await instances.findOne({ _id: 'alive' }));
+
+        await deliveries.deleteMany({ id: 'reclaim' });
+        await instances.deleteMany({ _id: { $in: ['alive', 'returned'] } });
+    });
+
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {
         const records = [{ priority: 10, exchange: 'mx.' + domain }];
         await invoke(dns.internalCache, 'set', dnsKey, records);
