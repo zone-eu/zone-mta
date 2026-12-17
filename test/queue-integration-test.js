@@ -255,6 +255,44 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(bounced.length, 0);
     });
 
+    await t.test('Garbage collection keeps old bodies that are still arriving or queued', async () => {
+        const idAt = minutesAgo => ObjectId.createFromTime(Math.floor((Date.now() - minutesAgo * 60000) / 1000));
+        const files = queue.mongodb.collection(options.gfs + '.files');
+        const chunks = queue.mongodb.collection(options.gfs + '.chunks');
+        const pending = queue.mongodb.collection(options.gfs + '.pending');
+        // a slow upload still arriving, a slow upload already queued and an orphan, all older than the grace
+        const arriving = idAt(40);
+        const queued = idAt(30);
+        const orphan = idAt(60);
+        await files.insertMany([
+            { _id: queued, filename: 'message slowqueued', length: 1, chunkSize, uploadDate: new Date() },
+            { _id: orphan, filename: 'message sloworphan', length: 1, chunkSize, uploadDate: new Date() }
+        ]);
+        await chunks.insertMany([
+            { _id: idAt(39), files_id: arriving, n: 0, data: Buffer.from('a') },
+            { _id: idAt(29), files_id: queued, n: 0, data: Buffer.from('q') },
+            { _id: idAt(59), files_id: orphan, n: 0, data: Buffer.from('o') }
+        ]);
+        await pending.insertOne({ _id: arriving, state: 'writing', expires: new Date(Date.now() + 3 * 60000) });
+        await deliveries.insertOne({ id: 'slowqueued', seq: '001', sendingZone: 'gc-keep', locked: false, queued: new Date(Date.now() + 3600000) });
+
+        await queue.clearGarbage();
+
+        assert.deepEqual(
+            (await files.find({}).toArray()).map(file => String(file._id)),
+            [String(queued)]
+        );
+        assert.deepEqual(
+            (await chunks.find({}).sort({ _id: 1 }).toArray()).map(chunk => String(chunk.files_id)),
+            [String(arriving), String(queued)]
+        );
+
+        await pending.deleteOne({ _id: arriving });
+        await deliveries.deleteMany({ id: 'slowqueued' });
+        await files.deleteMany({});
+        await chunks.deleteMany({});
+    });
+
     await t.test('Garbage collection bounces an expired delivery', async () => {
         const created = new Date(1000);
         await invoke(queue, 'store', 'bounced', Readable.from([Buffer.from('expired message')]));

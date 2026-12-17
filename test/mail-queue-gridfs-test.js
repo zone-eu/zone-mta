@@ -31,19 +31,19 @@ function noCallback(args) {
 function fakeDb(state) {
     let calls = [];
 
+    let operators = {
+        $exists: (value, want) => (value !== undefined) === want,
+        $ne: (value, want) => String(value) !== String(want),
+        $lte: (value, want) => value <= want,
+        $in: (value, want) => want.some(entry => String(entry) === String(value)),
+        $nin: (value, want) => !want.some(entry => String(entry) === String(value))
+    };
+
     let match = (doc, query) => {
         for (let key of Object.keys(query)) {
             let want = query[key];
-            if (want && typeof want === 'object' && '$exists' in want) {
-                if ((doc[key] !== undefined) !== want.$exists) {
-                    return false;
-                }
-            } else if (want && typeof want === 'object' && '$ne' in want) {
-                if (String(doc[key]) === String(want.$ne)) {
-                    return false;
-                }
-            } else if (want && typeof want === 'object' && !(want instanceof Date) && '$lte' in want) {
-                if (!(doc[key] <= want.$lte)) {
+            if (want && typeof want === 'object' && !(want instanceof Date) && Object.keys(want).some(op => op in operators)) {
+                if (!Object.keys(want).every(op => operators[op](doc[key], want[op]))) {
                     return false;
                 }
             } else if (String(doc[key]) !== String(want)) {
@@ -71,6 +71,12 @@ function fakeDb(state) {
                     toArray: async () => found.slice(i),
                     close: async () => true
                 };
+            },
+            async distinct(field, query) {
+                let values = rows()
+                    .filter(doc => match(doc, query || {}))
+                    .map(doc => doc[field]);
+                return values.filter((value, i) => values.findIndex(other => String(other) === String(value)) === i);
             },
             async findOne(query, ...rest) {
                 noCallback(rest);
@@ -1285,4 +1291,68 @@ test('queueing removes the upload marker', (_t, finishTest) => {
             finishTest();
         });
     });
+});
+
+test('age based collection keeps an upload older than the grace while its marker lives', (_t, finishTest) => {
+    // Without an intake limit nothing bounds how long an upload takes
+    let idAt = minutesAgo => ObjectId.createFromTime(Math.floor((Date.now() - minutesAgo * MINUTE) / 1000));
+    let slow = idAt(30);
+    let orphan = idAt(60);
+    let state = {
+        files: [{ _id: orphan, filename: 'message orphan' }],
+        chunks: [
+            { _id: idAt(29), files_id: slow },
+            { _id: idAt(20), files_id: slow },
+            { _id: idAt(59), files_id: orphan }
+        ],
+        pending: [{ _id: slow, state: 'writing', expires: beating() }],
+        queue: []
+    };
+    let { queue } = makeQueue(state);
+    queue
+        .clearGarbage()
+        .then(() => {
+            assert.equal(state.files.length, 0);
+            assert.deepEqual(
+                state.chunks.map(chunk => String(chunk.files_id)),
+                [String(slow), String(slow)]
+            );
+            assert.equal(state.pending.length, 1);
+            finishTest();
+        })
+        .catch(finishTest);
+});
+
+test('age based collection keeps a body older than the grace whose deliveries are queued', (_t, finishTest) => {
+    // a slow upload got its answer, so its body is much older than its delivery
+    let idAt = minutesAgo => ObjectId.createFromTime(Math.floor((Date.now() - minutesAgo * MINUTE) / 1000));
+    let queued = idAt(30);
+    let orphan = idAt(60);
+    let state = {
+        files: [
+            { _id: queued, filename: 'message queued' },
+            { _id: orphan, filename: 'message orphan' }
+        ],
+        chunks: [
+            { _id: idAt(29), files_id: queued },
+            { _id: idAt(59), files_id: orphan }
+        ],
+        pending: [],
+        queue: [{ _id: new ObjectId(), id: 'queued', seq: '001' }]
+    };
+    let { queue } = makeQueue(state);
+    queue
+        .clearGarbage()
+        .then(() => {
+            assert.deepEqual(
+                state.files.map(file => String(file._id)),
+                [String(queued)]
+            );
+            assert.deepEqual(
+                state.chunks.map(chunk => String(chunk.files_id)),
+                [String(queued)]
+            );
+            finishTest();
+        })
+        .catch(finishTest);
 });
