@@ -16,12 +16,12 @@ module.exports = {
     // How long to wait (in ms) for child processes to finish the work they already have in
     // hand when shutting down. Once this passes the remaining processes are closed forcefully.
     // The children stop draining exitFlushTimeout earlier, so their exit flush fits in it.
-    shutdownTimeout: 25 * 1000,
+    shutdownTimeout: 10 * 1000,
 
     // How long (in ms) a process that is exiting waits for the 'process:exit' plugin hooks and
     // for its GELF messages to be sent before it exits anyway. At most a third of
     // shutdownTimeout, a larger value is lowered to that with a warning.
-    exitFlushTimeout: 5 * 1000,
+    exitFlushTimeout: 3 * 1000,
 
     dbs: {
         // database connection string
