@@ -921,6 +921,73 @@ test('an upload that outlives the intake limit is aborted and drained', (_t, fin
     });
 });
 
+test('the intake limit is off unless set to a whole number of milliseconds a timer can hold', () => {
+    let limit = value => gridfsPending.maxIntakeTime({ maxIntakeTime: value });
+    assert.equal(gridfsPending.maxIntakeTime({}), 0);
+    assert.equal(gridfsPending.maxIntakeTime(), 0);
+    for (let value of [0, false, '0', 'false', '', null]) {
+        assert.equal(limit(value), 0, String(value));
+    }
+    assert.equal(limit(5 * MINUTE), 5 * MINUTE);
+    // environment variables arrive as text
+    assert.equal(limit('300000'), 5 * MINUTE);
+    assert.equal(limit(2 ** 31 - 1), 2 ** 31 - 1);
+    // longer than a Node timer can wait, which would fire at once and refuse every message
+    for (let value of [2 ** 31, 30 * 24 * 60 * MINUTE, -1, 1.5, 'soon', true, {}]) {
+        assert.equal(limit(value), 0, String(value));
+    }
+});
+
+test('without an intake limit an old body is still queued', (_t, finishTest) => {
+    let originalHandler = plugins.handler;
+    plugins.handler = { runHooks: (name, args, cb) => cb() };
+    let filesId = ObjectId.createFromTime(Math.floor((Date.now() - 60 * MINUTE) / 1000));
+    let state = { files: [], chunks: [], pending: [{ _id: filesId, state: 'writing', expires: beating() }] };
+    let { queue } = makeQueue(state, { maxIntakeTime: false });
+    let collection = queue.mongodb.collection;
+    let inserted = false;
+    queue.mongodb.collection = name => {
+        let result = collection(name);
+        result.insertMany = async () => {
+            inserted = true;
+        };
+        return result;
+    };
+    queue.push(
+        'message',
+        { to: ['recipient@example.com'], headers: {} },
+        err => {
+            plugins.handler = originalHandler;
+            assert.ifError(err);
+            assert.equal(inserted, true);
+            finishTest();
+        },
+        filesId
+    );
+});
+
+test('without an intake limit an upload sets no timer', (_t, finishTest) => {
+    let state = { files: [], chunks: [], pending: [] };
+    let { queue, calls } = makeQueue(state);
+    let upload = fakeUpload(calls);
+    queue.gridstore = { openUploadStream: () => upload };
+    let timeouts = [];
+    let setTimeoutOriginal = global.setTimeout;
+    global.setTimeout = (fn, delay, ...args) => {
+        timeouts.push(delay);
+        return setTimeoutOriginal(fn, delay, ...args);
+    };
+    let source = new PassThrough();
+    queue.store('unlimited', source, err => {
+        global.setTimeout = setTimeoutOriginal;
+        gridfsPending.stopPending(upload.id);
+        assert.ifError(err);
+        assert.deepEqual(timeouts, []);
+        finishTest();
+    });
+    source.end('body');
+});
+
 test('the GC grace outlasts the intake limit', () => {
     assert.equal(gridfsPending.gcGracePeriod({}), 10 * MINUTE);
     assert.equal(gridfsPending.gcGracePeriod({ maxIntakeTime: 20 * MINUTE }), 40 * MINUTE);
