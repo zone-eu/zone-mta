@@ -840,6 +840,10 @@ By default is called as `mail.files`.
         -   `date`: Date header of the message. If the email is scheduled to be sent in the future, then this header should be the actual delivery time. It is not the time the email was added to the queue.
         -   `bodySize`: email byte size without headers
 
+### Indexes
+
+The indexes are listed in `indexes.yaml` and set up when an instance starts. An index whose keys or options differ from its entry is dropped and built again, and an entry marked with `drop: true` removes the index. The `version` in `indexes.yaml` is raised when an index changes or is dropped, not when one is added, and the `<queue collection>.schema` collection keeps the highest version that has set up the database. An instance with a lower version leaves the indexes alone, so during a rolling upgrade an instance that is not upgraded yet does not revert the change. After a downgrade the indexes stay as the newer version left them.
+
 ## License
 
 European Union Public License 1.2 ([details](http://ec.europa.eu/idabc/eupl.html)) or later
