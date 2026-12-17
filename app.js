@@ -211,6 +211,12 @@ startSMTPInterfaces(err => {
                     plugins.load(() => {
                         readiness.set('main', 'plugins', true);
                         log.verbose('Plugins', 'Plugins loaded');
+                        // the master is up: queue, sending zones, SMTP interfaces and its plugins
+                        plugins.handler.runHooks('app:ready', [], err => {
+                            if (err) {
+                                log.error('Plugins', '"app:ready" hook failed. %s', err.message);
+                            }
+                        });
                     });
                 });
             });
@@ -232,6 +238,33 @@ let stop = code => {
     }
     log.info('Process', 'Server closing down...');
     queue.closing = true;
+
+    // plugins get to act before anything closes, eg. to leave a load balancer, for at most exitFlushTimeout
+    let hooksDone = false;
+    let closeAll = () => {
+        if (hooksDone) {
+            return;
+        }
+        hooksDone = true;
+        closeServices(code); // eslint-disable-line no-use-before-define
+    };
+    setTimeout(closeAll, timeouts.exitFlushTimeout).unref();
+    if (!plugins.handler || typeof plugins.handler.runHooks !== 'function') {
+        return closeAll();
+    }
+    plugins.handler.runHooks('app:shutdown', [code], err => {
+        if (err) {
+            log.error('Plugins', '"app:shutdown" hook failed. %s', err.message);
+        }
+        closeAll();
+    });
+};
+
+let closeServices = code => {
+    // If we were not able to stop other stuff in time, force close. This is the ceiling for the
+    // rest of the shutdown, including waiting for the sender and receiver children to drain.
+    let forceExitTimer = setTimeout(() => forceStop(code), timeouts.shutdownTimeout);
+    forceExitTimer.unref();
 
     let closed = 0;
     let checkClosed = () => {
@@ -278,11 +311,6 @@ let stop = code => {
         });
     };
     closeQueueServer();
-
-    // If we were not able to stop other stuff in time, force close. This is the ceiling for
-    // the entire shutdown, including waiting for the sender and receiver children to drain.
-    let forceExitTimer = setTimeout(() => forceStop(code), timeouts.shutdownTimeout);
-    forceExitTimer.unref();
 };
 
 process.on('SIGINT', () => stop());
