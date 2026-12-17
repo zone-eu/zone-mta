@@ -140,3 +140,56 @@ test('Email bounce includes original recipients when it differs from the failed 
         finishTest();
     });
 });
+
+function renderBounce(hookName, response) {
+    const app = createApp();
+    app.config.delayEmail = { enabled: true, after: 1000 };
+    emailBounce.init(app, () => {});
+
+    const bounce = {
+        id: 'message-id',
+        sessionId: 'session-id',
+        zone: 'default',
+        from: 'sender@example.com',
+        to: [{ address: 'failed@example.com' }],
+        seq: '001',
+        headers: createHeaders(),
+        name: 'mx.example.com',
+        arrivalDate: new Date('2026-03-25T10:00:00Z').toISOString(),
+        response
+    };
+
+    return new Promise((resolve, reject) => {
+        const maildrop = {
+            add(envelope, stream, callback) {
+                const chunks = [];
+                stream.on('data', chunk => chunks.push(chunk));
+                stream.on('error', reject);
+                stream.on('end', () => {
+                    resolve(Buffer.concat(chunks).toString());
+                    callback();
+                });
+            }
+        };
+
+        if (hookName === 'queue:delayed') {
+            app.hooks.get(hookName)(bounce, maildrop, { first: 0, prev: 0, last: 2000 }).catch(reject);
+        } else {
+            app.hooks.get(hookName)(bounce, maildrop, err => err && reject(err));
+        }
+    });
+}
+
+test('Email bounce reports the enhanced status code of the reply when its class matches', async () => {
+    const status = async (hookName, response) => (await renderBounce(hookName, response)).match(/^Status: (.*)$/m)[1];
+
+    assert.equal(await status('queue:bounce', '550 5.1.1 No such user'), '5.1.1');
+    assert.equal(await status('queue:bounce', '552-5.2.2 Mailbox full'), '5.2.2');
+    assert.equal(await status('queue:delayed', '451 4.7.1 Greylisted'), '4.7.1');
+
+    // No enhanced code, or one of the other class, keeps the generic code
+    assert.equal(await status('queue:bounce', '550 No such user'), '5.0.0');
+    assert.equal(await status('queue:bounce', 'Network error when connecting to MX server'), '5.0.0');
+    assert.equal(await status('queue:bounce', '550 4.7.1 Try again'), '5.0.0');
+    assert.equal(await status('queue:delayed', '421 Service not available'), '4.0.0');
+});
