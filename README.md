@@ -260,6 +260,17 @@ app.addHook('sender:fetch', (delivery, next) => {
 
 You can start up multiple ZoneMTA servers that share the same MongoDB backend. In this case you have to edit the queue/instanceId configuration option though, every instance needs its own immutable ID. This value is used to lock deferred messages to specific sender instance.
 
+#### Separate intake and delivery
+
+Instances that share the same MongoDB can split the work: some accept and queue mail, others deliver it. Set `queueServer.enabled: false` on the intake instances:
+
+```javascript
+queueServer: {
+    enabled: false
+}
+```
+
+Such an instance accepts mail over SMTP and the HTTP API, routes and queues it and runs garbage collection, but spawns no sender processes. Delivery instances keep the default `true` and pick up what the intake instances queue. Intake and delivery then scale on their own, and a slow or blocked delivery side does not cost intake capacity.
 #### Queue without delivering
 
 A zone with `disabled: true` is skipped altogether: nothing is routed to it and nothing is queued for it on that instance. Set `disabledDelivery: true` instead to keep the zone for routing and queuing, and leave its delivery to other instances that share the same MongoDB:
