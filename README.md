@@ -177,9 +177,17 @@ ZoneMTA tries to guess the reason behind rejecting a message – maybe the messa
 
 If the message hard bounces (or after too many retries for soft bounces) a bounce notification is POSTed to an URL. You can also define that a bounce response is sent to the sender email address. See more [here](https://github.com/zone-eu/zone-mta/wiki/Receiving-bounce-notifications)
 
+### Queue lifetime
+
+A deferred delivery is retried on the schedule in `queue.deferTimes`. Each entry is the wait before one retry, so the number of entries is the number of retries and their sum is how long a delivery is retried before it is bounced, about 48 hours by default. This is the normal path: a delivery is either accepted by the MX or bounced once its schedule runs out.
+
+`queue.maxQueueTime`, 30 days by default, is the safety net for deliveries that never get that far, for example in a zone without a working sender. The garbage collector bounces and removes any delivery queued longer than that. Keep it longer than the `deferTimes` schedule, otherwise deliveries expire before their last retry; ZoneMTA warns about such a zone at startup. A `maxQueueTime` of `0` disables expiry, globally or for one zone.
+
+Both are global settings under `queue`, and each Sending Zone can override either of them with the same key in its own section, `deferTimes` or `maxQueueTime`. A plugin can also set `deferTimes` on a delivery in the `sender:fetch` or `sender:responseError` hook, for example per recipient domain or per error; that schedule is used instead of the zone's.
+
 ### Blacklist back-off
 
-If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for that MX for the next 6 hours and message is retried from a different IP. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
+If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for the recipient domain for `blacklist.ttl` (1 hour by default) and message is retried from a different IP. The entries are stored in MongoDB, so a restart keeps them, and they can be listed and deleted with the [Blacklist](#blacklist) API. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
 
 ### Error Recovery
 
@@ -188,6 +196,14 @@ ZoneMTA is an _at-least-once delivery_ system, so messages are deleted from the 
 Child processes that handle actual delivery keep a TCP connection up against the master process. This connection is used as the data channel for exchanging information about deliveries. If the connection drops for any reason, all current operations are cancelled by the child and non-delivered messages are re-queued by the master. This behavior should limit the possibility of multiple deliveries of the same message. Multiple deliveries can still happen if the process or connection dies exactly on the moment when the MX server acknowledges the message and the notification does not get propagated to the master. This risk of multiple deliveries is preferred over losing messages completely.
 
 Messages might get lost if the database gets into a corrupted state and it is not possible to recover data from it.
+
+### Graceful shutdown
+
+On SIGTERM or SIGINT the master stops accepting connections and tells the child processes to finish the work they have in hand: child processes that accept SMTP connections finish their open sessions without starting new mail transactions, and child processes that handle delivery finish their current deliveries. Whatever is still running when `shutdownTimeout` (10 seconds by default) runs out is cut off. The client of a cut SMTP session sends the message again later, and a cut delivery is retried from the start, so a large message is transferred again in full.
+
+Raise `shutdownTimeout` to cut fewer sessions, for example when large messages or slow MX servers need longer than that. Keep it below the grace period of your service manager or orchestrator (for example `TimeoutStopSec` in systemd, the `docker stop` timeout, `terminationGracePeriodSeconds` in Kubernetes), which kills the process when that runs out.
+
+Before a process exits it gives the `process:exit` plugin hooks and its GELF messages up to `exitFlushTimeout` (3 seconds by default) to send what they hold. The children stop their work that much before `shutdownTimeout`, so the flush fits. `exitFlushTimeout` is held to a third of `shutdownTimeout`.
 
 ### IP Warm-Up
 
@@ -244,6 +260,32 @@ app.addHook('sender:fetch', (delivery, next) => {
 
 You can start up multiple ZoneMTA servers that share the same MongoDB backend. In this case you have to edit the queue/instanceId configuration option though, every instance needs its own immutable ID. This value is used to lock deferred messages to specific sender instance.
 
+#### Separate intake and delivery
+
+Instances that share the same MongoDB can split the work: some accept and queue mail, others deliver it. Set `queueServer.enabled: false` on the intake instances:
+
+```javascript
+queueServer: {
+    enabled: false
+}
+```
+
+Such an instance accepts mail over SMTP and the HTTP API, routes and queues it and runs garbage collection, but spawns no sender processes. Delivery instances keep the default `true` and pick up what the intake instances queue. Intake and delivery then scale on their own, and a slow or blocked delivery side does not cost intake capacity.
+#### Queue without delivering
+
+A zone with `disabled: true` is skipped altogether: nothing is routed to it and nothing is queued for it on that instance. Set `disabledDelivery: true` instead to keep the zone for routing and queuing, and leave its delivery to other instances that share the same MongoDB:
+
+```javascript
+'sending-zone': {
+    ...
+    disabledDelivery: true
+}
+```
+
+The instance spawns no sender processes for the zone. Everything else stays as usual: messages are routed to it, queued, garbage collected, and bounces are queued for it. For example, an instance can keep `bounces` defined so that the bounces it generates are queued there, while only instances with clean sending addresses deliver from that zone.
+
+Do not confuse it with `queueServer.enabled: false`, which turns off every sender of the instance.
+
 ### HTTP API
 
 You can post a JSON structure to a HTTP endpoint (if enabled) and it will be converted into a rfc822 formatted message and delivered to destination. The JSON structure follows Nodemailer email config (see [here](https://github.com/nodemailer/nodemailer#e-mail-message-fields)) except that file and url access is disabled – you can't define an attachment that loads its contents from a file path or from an url, you need to provide the file contents as base64 encoded string.
@@ -267,6 +309,14 @@ To: recipient1@example.com, recipient2@example.com
 Subject: Hello!
 
 Hello world'
+```
+
+#### Authentication
+
+The API listens on localhost by default and has no authentication. Before exposing it on another address, set `api.basicAuth.enabled: true` with `api.basicAuth.user` and `api.basicAuth.pass`: every route except `/health` and `/ready` then requires HTTP Basic Auth with these credentials, `/metrics` included (Prometheus supports `basic_auth` in its scrape config). The API refuses to start with Basic Auth enabled and no credentials. These credentials are separate from `api.user` and `api.pass`, which only serve the `/test-auth` example.
+
+```bash
+curl -u admin:secret http://localhost:8080/zones
 ```
 
 #### Zone status
@@ -498,6 +548,12 @@ curl -XDELETE http://localhost:8080/suppressionlist -H 'Content-Type: applicatio
 }'
 ```
 
+or with the ID in the query string
+
+```bash
+curl -XDELETE 'http://localhost:8080/suppressionlist?id=58da641f77ebe70b883bec2e'
+```
+
 With the result
 
 ```json
@@ -505,6 +561,84 @@ With the result
     "deleted": "58da641f77ebe70b883bec2e"
 }
 ```
+
+#### Health check
+
+The API answers whether the process is up
+
+```bash
+curl http://localhost:8080/health
+```
+
+The response is always `200` with `{"status": "ok"}`.
+
+#### Readiness
+
+The API answers whether the instance can take mail
+
+```bash
+curl http://localhost:8080/ready
+```
+
+The response is `200` with `{"status": "ok"}` once the queue is initialized, the master and every receiver process have loaded their plugins, MongoDB and Redis are reachable and every component reports itself ready. A lost database connection is listed as `mongodb` or `redis`. Before the queue is initialized it is `503` with `{"status": "starting"}`, and while a component is not ready it is `503` with the components listed:
+
+```json
+{ "status": "not ready", "components": [{ "name": "rspamd", "reason": "connection refused" }] }
+```
+
+Until the master or a receiver process has loaded its plugins, the list holds `plugins` with the reason `loading`, once for each such process.
+
+A plugin reports a component with `app.setReady(name, ready, reason)`, from any process. A plugin that never reports does not hold readiness back. Reports of a process are forgotten when it exits.
+#### Blacklist
+
+To see the source addresses that are currently disabled for a recipient domain, make a GET HTTP call to _/blacklist_. Entries are shared: an address blocked for a domain by one instance is blocked on every instance that shares the database (the others pick it up within 10 seconds), and `instanceId` tells which instance reported it.
+
+```bash
+curl http://localhost:8080/blacklist
+```
+
+The result is a JSON array, sorted by expiry
+
+```json
+{
+    "list": [
+        {
+            "instanceId": "default",
+            "address": "192.0.2.10",
+            "domain": "example.com",
+            "id": "18c8d4f1a3d0000001",
+            "seq": "001",
+            "response": "554 5.7.1 Service unavailable; Client host [192.0.2.10] blocked using zen.spamhaus.org",
+            "created": "2026-12-15T10:00:00.000Z",
+            "expires": "2026-12-15T11:00:00.000Z"
+        }
+    ]
+}
+```
+
+The `instanceId`, `address` and `domain` query parameters narrow the list down and can be combined:
+
+```bash
+curl 'http://localhost:8080/blacklist?address=192.0.2.10'
+```
+
+#### Delete entries from Blacklist
+
+An entry ends when `blacklist.ttl` runs out, or when it is deleted. `DELETE /blacklist` takes the same filters as the list, from the query or a JSON body, and deletes every entry that matches. A request without a usable filter is refused with `400`, so a misspelled filter can not clear the list; add `all=true` to delete every entry.
+
+```bash
+curl -XDELETE 'http://localhost:8080/blacklist?address=192.0.2.10&domain=example.com'
+```
+
+With the result
+
+```json
+{
+    "deleted": 1
+}
+```
+
+The instance that serves the request stops skipping the address at once, the other instances within 10 seconds.
 
 #### Metrics for Prometheus
 
@@ -550,7 +684,7 @@ The exposed metrics include a lot of different data but the most important ones 
 
 ##### zonemta_blacklisted
 
-`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos. This value is reset to 0 whenever ZoneMTA master process is restarted. Additionally the blacklist information is cached for 6 hours.
+`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos of this instance, so a sum over instances counts every entry once. An entry is kept for `blacklist.ttl`, 1 hour by default.
 
 ##### zonemta_connection_reuses
 
