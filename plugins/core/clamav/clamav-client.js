@@ -50,6 +50,16 @@ module.exports = (port, host, stream, done) => {
         done(...args);
     };
 
+    // a stream destroyed before its end carries a message that is not going to be accepted
+    stream.once('close', () => {
+        if (!stream.readableEnded) {
+            socket.destroy();
+            let err = new Error('Scan cancelled');
+            err.code = 'ECANCELED';
+            return callback(err);
+        }
+    });
+
     socket.connect(
         port,
         host,
