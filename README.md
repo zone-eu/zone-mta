@@ -528,6 +528,33 @@ With the result
 }
 ```
 
+#### Health check
+
+The API answers whether the process is up
+
+```bash
+curl http://localhost:8080/health
+```
+
+The response is always `200` with `{"status": "ok"}`.
+
+#### Readiness
+
+The API answers whether the instance can take mail
+
+```bash
+curl http://localhost:8080/ready
+```
+
+The response is `200` with `{"status": "ok"}` once the queue is initialized, the master and every receiver process have loaded their plugins and every component reports itself ready. Before the queue is initialized it is `503` with `{"status": "starting"}`, and while a component is not ready it is `503` with the components listed:
+
+```json
+{ "status": "not ready", "components": [{ "name": "rspamd", "reason": "connection refused" }] }
+```
+
+Until the master or a receiver process has loaded its plugins, the list holds `plugins` with the reason `loading`, once for each such process.
+
+A plugin reports a component with `app.setReady(name, ready, reason)`, from any process. A plugin that never reports does not hold readiness back. Reports of a process are forgotten when it exits.
 #### Blacklist
 
 To see the source addresses that are currently disabled for a recipient domain, make a GET HTTP call to _/blacklist_. Any instance lists the entries of every instance that shares the database.

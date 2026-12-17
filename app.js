@@ -53,6 +53,7 @@ const QueueServer = require('./lib/queue-server');
 const MailQueue = require('./lib/mail-queue');
 const sendingZone = require('./lib/sending-zone');
 const plugins = require('./lib/plugins');
+const readiness = require('./lib/readiness');
 const packageData = require('./package.json');
 
 process.title = config.ident + ': master process';
@@ -72,6 +73,8 @@ config.on('reload', () => {
 });
 
 plugins.init('main');
+plugins.handler.readiness = (name, ready, reason) => readiness.set('main', name, ready, reason);
+readiness.set('main', 'plugins', false, 'loading');
 
 let startSMTPInterfaces = done => {
     let keys = Object.keys(config.smtpInterfaces || {}).filter(key => config.smtpInterfaces[key].enabled);
@@ -202,6 +205,7 @@ startSMTPInterfaces(err => {
                     plugins.handler.queue = queue;
                     plugins.handler.apiServer = apiServer;
                     plugins.handler.load(() => {
+                        readiness.set('main', 'plugins', true);
                         log.verbose('Plugins', 'Plugins loaded');
                     });
                 });

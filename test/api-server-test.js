@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const config = require('@zone-eu/wild-config');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
+const readiness = require('../lib/readiness');
 
 function invoke(api, routeName, body) {
     return new Promise((resolve, reject) => {
@@ -137,4 +138,28 @@ test('API auth refuses to start with the example credentials', async t => {
     let api = new APIServer();
     let err = await new Promise(resolve => api.start(resolve));
     assert.ok(err instanceof Error);
+});
+
+test('Health check answers 200 while the API is up', async () => {
+    let api = new APIServer();
+
+    assert.deepStrictEqual(await invoke(api, 'gethealth'), { statusCode: 200, body: { status: 'ok' } });
+});
+
+test('Readiness answers 503 until the queue is set and while a component is not ready', async () => {
+    let api = new APIServer();
+
+    assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 503, body: { status: 'starting' } });
+
+    api.setQueue({});
+    assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 200, body: { status: 'ok' } });
+
+    readiness.set('main', 'backend', false, 'connection refused');
+    assert.deepStrictEqual(await invoke(api, 'getready'), {
+        statusCode: 503,
+        body: { status: 'not ready', components: [{ name: 'backend', reason: 'connection refused' }] }
+    });
+
+    readiness.set('main', 'backend', true);
+    assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 200, body: { status: 'ok' } });
 });
