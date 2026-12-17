@@ -39,9 +39,49 @@ function fakeDb(state) {
         $nin: (value, want) => !want.some(entry => String(entry) === String(value))
     };
 
+    // the aggregation expressions the marker code sends, with $$NOW as the server clock
+    let evaluate = (doc, expr) => {
+        if (expr === '$$NOW') {
+            return new Date();
+        }
+        if (typeof expr === 'string' && expr[0] === '$') {
+            return doc[expr.slice(1)];
+        }
+        if (expr && typeof expr === 'object' && '$add' in expr) {
+            let [date, ms] = expr.$add.map(arg => evaluate(doc, arg));
+            return new Date(date.getTime() + ms);
+        }
+        if (expr && typeof expr === 'object' && '$lte' in expr) {
+            let [a, b] = expr.$lte.map(arg => evaluate(doc, arg));
+            return a <= b;
+        }
+        return expr;
+    };
+
+    let applyUpdate = (doc, update) => {
+        if (Array.isArray(update)) {
+            for (let stage of update) {
+                for (let [field, expr] of Object.entries(stage.$set)) {
+                    doc[field] = evaluate(doc, expr);
+                }
+            }
+            return;
+        }
+        Object.assign(doc, update.$set);
+        for (let field of Object.keys(update.$unset || {})) {
+            delete doc[field];
+        }
+    };
+
     let match = (doc, query) => {
         for (let key of Object.keys(query)) {
             let want = query[key];
+            if (key === '$expr') {
+                if (!evaluate(doc, want)) {
+                    return false;
+                }
+                continue;
+            }
             if (want && typeof want === 'object' && !(want instanceof Date) && Object.keys(want).some(op => op in operators)) {
                 if (!Object.keys(want).every(op => operators[op](doc[key], want[op]))) {
                     return false;
@@ -104,15 +144,14 @@ function fakeDb(state) {
                 calls.push({ op: 'updateOne', name, query, update });
                 let found = rows().find(doc => match(doc, query));
                 if (found) {
-                    Object.assign(found, update.$set);
-                    for (let field of Object.keys(update.$unset || {})) {
-                        delete found[field];
-                    }
+                    applyUpdate(found, update);
                 } else if (opts && opts.upsert) {
                     if (rows().some(doc => String(doc._id) === String(query._id))) {
                         throw Object.assign(new Error('duplicate key'), { code: 11000 });
                     }
-                    rows().push(Object.assign({ _id: query._id }, update.$set));
+                    let doc = { _id: query._id };
+                    applyUpdate(doc, update);
+                    rows().push(doc);
                 }
                 return { matchedCount: found ? 1 : 0, upsertedCount: !found && opts && opts.upsert ? 1 : 0 };
             }
@@ -667,7 +706,7 @@ test('a failed chunk write is taken apart under a deleting marker', (_t, finishT
 
     queue.store('msg-err', source, err => {
         assert.equal(err.message, 'disk full');
-        let markers = calls.filter(entry => entry.name === 'mail.pending').map(entry => entry.update && entry.update.$set.state);
+        let markers = calls.filter(entry => entry.name === 'mail.pending').map(entry => entry.update && [].concat(entry.update)[0].$set.state);
         assert.deepEqual(markers, ['writing', 'deleting', undefined]);
         assert.equal(state.chunks.length, 0);
         assert.equal(state.pending.length, 0);

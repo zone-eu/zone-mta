@@ -30,6 +30,11 @@ function noCallback(args) {
 // Enough of a Mongo collection to drive the marker paths, over plain arrays. Writes go into the
 // caller's call log, shared with the upload stream so the two can be ordered against each other.
 function fakeDb(state, calls) {
+    // marker updates are pipelines whose fields are set from the server clock
+    let set = update =>
+        Object.fromEntries(
+            Object.entries([].concat(update)[0].$set).map(([field, value]) => [field, value && value.$add ? new Date(Date.now() + value.$add[1]) : value])
+        );
     let collection = name => {
         let key = name.slice(GFS.length + 1);
         return {
@@ -38,9 +43,9 @@ function fakeDb(state, calls) {
                 calls.push({ op: 'updateOne', name });
                 let found = state[key].find(doc => String(doc._id) === String(query._id) && (!query.collecting || doc.collecting === undefined));
                 if (found) {
-                    Object.assign(found, update.$set);
+                    Object.assign(found, set(update));
                 } else if (opts && opts.upsert) {
-                    state[key].push(Object.assign({ _id: query._id }, update.$set));
+                    state[key].push(Object.assign({ _id: query._id }, set(update)));
                 }
                 return { matchedCount: found ? 1 : 0, upsertedCount: !found && opts && opts.upsert ? 1 : 0 };
             },
