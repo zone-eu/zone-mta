@@ -103,6 +103,9 @@ module.exports = {
         // how long (ms) a sender connection waits before asking for a delivery again after it got none,
         // every request for a zone that is not marked empty is a MongoDB query
         emptyQueuePollInterval: 1000,
+        // a delivery that failed for good is kept until its bounce is queued. If its bounce still
+        // cannot be queued this long after the delivery failed, it is removed without a bounce
+        bounceRetryTime: 24 * 3600 * 1000,
 
         // log every poll query from queue
         logQueuePolling: false

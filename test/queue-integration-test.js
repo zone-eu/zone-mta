@@ -96,6 +96,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         queued: 1,
         domain: 1
     });
+    assert.ok((await deliveries.indexes()).some(index => index.name === 'bounce_time' && index.sparse));
 
     await t.test('Suppresses, defers, retries and deletes stored deliveries', async t => {
         config.api.host = '127.0.0.1';
@@ -644,6 +645,50 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         } finally {
             config.queue.retryFromAnyInstance = false;
         }
+    });
+
+    await t.test('Garbage collection drops a failed delivery whose bounce could not be queued within bounceRetryTime', async () => {
+        sendingZone.sendingZonelist.set('noexpiry', { maxQueueTime: 0 });
+        const hour = 3600 * 1000;
+        const rows = [
+            ['stale', 25 * hour],
+            ['fresh', 23 * hour]
+        ];
+        for (let [id] of rows) {
+            await invoke(queue, 'store', id, Readable.from([Buffer.from('failed message')]));
+            await invoke(queue, 'setMeta', id, { from: 'sender@example.com', headers: [] });
+        }
+        // queued just now in a zone that never expires its deliveries
+        await deliveries.insertMany(
+            rows.map(([id, age]) => ({
+                id,
+                seq: '001',
+                recipient: 'rcpt@example.net',
+                sendingZone: 'noexpiry',
+                locked: false,
+                assigned: 'no',
+                _bounce: { category: 'recipient', response: '550 5.1.1 User unknown', time: Date.now() - age }
+            }))
+        );
+
+        let runHooks = plugins.handler.runHooks;
+        let attempts = [];
+        plugins.handler.runHooks = (name, args, callback) => {
+            attempts.push(args[0].id);
+            setImmediate(() => callback(name === 'queue:bounce' ? new Error('Queue unavailable') : null));
+        };
+        try {
+            await queue.clearGarbage();
+        } finally {
+            plugins.handler.runHooks = runHooks;
+            sendingZone.sendingZonelist.delete('noexpiry');
+        }
+
+        // the stale one got one last try before it was dropped, the fresh one is left to its sender
+        assert.deepEqual(attempts, ['stale']);
+        assert.equal(await invoke(queue, 'getDelivery', 'stale', '001'), false);
+        assert.equal((await invoke(queue, 'getDelivery', 'fresh', '001')).locked, false);
+        await deliveries.deleteMany({ id: 'fresh' });
     });
 
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {
