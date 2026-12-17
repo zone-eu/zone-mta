@@ -94,6 +94,45 @@ test('A rejected delivery whose bounce could not be queued is deferred, not remo
     assert.deepEqual(sender.errors, []);
 });
 
+test('A delivery whose bounce could not be queued within bounceRetryTime is removed without one', async () => {
+    const fetchOnce = marker => {
+        let fetched = false;
+        let sender = makeSender({
+            GET: (command, callback) => {
+                if (fetched) {
+                    return callback(null, false);
+                }
+                fetched = true;
+                callback(null, makeDelivery({ headers: [], _bounce: marker }));
+            },
+            BOUNCE: [new Error('Queue unavailable')],
+            RELEASE: (command, callback) => {
+                sender.close();
+                callback(null, true);
+            },
+            DEFER: (command, callback) => {
+                sender.close();
+                callback(null, true);
+            }
+        });
+        let closed = new Promise(resolve => sender.once('closed', resolve));
+        sender.sendNext();
+        return closed.then(() => sender.commands.map(command => command.cmd || command));
+    };
+    const failedAgo = ms => ({ category: 'recipient', response: '550 5.1.1 User unknown', time: Date.now() - ms });
+
+    assert.deepEqual(await fetchOnce(failedAgo(25 * 3600 * 1000)), ['GET', 'BOUNCE', 'RELEASE']);
+    assert.deepEqual(await fetchOnce(failedAgo(23 * 3600 * 1000)), ['GET', 'BOUNCE', 'DEFER']);
+
+    let { bounceRetryTime } = config.queue;
+    try {
+        config.queue.bounceRetryTime = '3600000';
+        assert.deepEqual(await fetchOnce(failedAgo(2 * 3600 * 1000)), ['GET', 'BOUNCE', 'RELEASE']);
+    } finally {
+        config.queue.bounceRetryTime = bounceRetryTime;
+    }
+});
+
 test('A rejected delivery that is gone from the queue is neither bounced nor removed', async () => {
     let sender = makeSender({ BOUNCE: [null, false] });
     let commands = await failDelivery(sender, makeDelivery(), { responseCode: 550, response: '550 5.1.1 User unknown' });

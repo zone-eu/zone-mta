@@ -109,3 +109,11 @@ indexes:
       locked: 1
       assigned: 1
       lockTime: 1
+
+- collection: false # from variable based on .key
+  key: collection
+  index:
+    name: bounce_time
+    key:
+      _bounce.time: 1
+    sparse: true # only failed deliveries waiting for their bounce
