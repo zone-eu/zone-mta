@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const child_process = require('node:child_process');
 
 const { SendingZone } = require('../lib/sending-zone');
+const config = require('@zone-eu/wild-config');
 
 test('#speedometer spaces sequential deliveries evenly', () => {
     let zone = new SendingZone('test', { throttling: '10 messages/second' }, false);
@@ -66,4 +67,29 @@ test('#spawnSenders starts no sender for a zone with disabledDelivery', async ()
     } finally {
         child_process.fork = originalFork;
     }
+});
+
+test('#generateReceivedHeader names the authenticated sender unless hideAuthenticatedSender is set', t => {
+    let zone = new SendingZone('test', {}, false);
+    let delivery = {
+        id: 'abc',
+        seq: '001',
+        origin: '192.0.2.1',
+        transhost: 'client.example.com',
+        transtype: 'ESMTPSA',
+        user: 'user@example.com',
+        recipient: 'rcpt@example.com'
+    };
+    let original = config.hideAuthenticatedSender;
+    t.after(() => {
+        config.hideAuthenticatedSender = original;
+    });
+
+    config.hideAuthenticatedSender = false;
+    assert.match(zone.generateReceivedHeader(delivery, 'mta.example.com'), /\(Authenticated sender: user@example\.com\)/);
+
+    config.hideAuthenticatedSender = true;
+    let header = zone.generateReceivedHeader(delivery, 'mta.example.com');
+    assert.doesNotMatch(header, /Authenticated sender|user@example\.com/);
+    assert.match(header, /^Received: from client\.example\.com \[192\.0\.2\.1\]\r\n by mta\.example\.com/);
 });

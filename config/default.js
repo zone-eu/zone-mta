@@ -10,6 +10,10 @@ module.exports = {
     // App name to be used in the Received headers and greeting messages
     name: 'ZoneMTA',
 
+    // If true then the Received header added on delivery leaves out "(Authenticated sender: <login>)",
+    // so recipients do not see the SMTP AUTH or API user of the submitter
+    hideAuthenticatedSender: false,
+
     // App key for process name
     ident: 'zone-mta',
 
