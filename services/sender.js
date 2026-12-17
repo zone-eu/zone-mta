@@ -236,7 +236,7 @@ queueClient.connect(err => {
         plugins.handler.queue = queue;
         plugins.handler.readiness = (name, ready, reason) => sendCommand({ cmd: 'READY', name, ready, reason }, () => false);
 
-        plugins.handler.load(() => {
+        plugins.load(() => {
             log.verbose(logName, '%s plugins loaded', plugins.handler.loaded.length);
         });
 
