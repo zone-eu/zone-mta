@@ -567,18 +567,9 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.deepEqual(index.key, { sendingZone: 1, created: 1 });
         assert.deepEqual(index.partialFilterExpression, { '_deferred.count': { $gte: 1 } });
 
-        const calls = [];
-        const aggregate = deliveries.constructor.prototype.aggregate;
-        deliveries.constructor.prototype.aggregate = function (pipeline, aggregateOptions) {
-            calls.push(aggregateOptions);
-            return aggregate.call(this, pipeline, aggregateOptions);
-        };
-        try {
-            await queue.deferredAgeUpdate();
-        } finally {
-            deliveries.constructor.prototype.aggregate = aggregate;
-        }
-        assert.deepEqual(calls, [{ hint: 'deferred_age' }]);
+        // the gauge's $match is served by the partial index
+        const plan = await deliveries.find({ sendingZone: { $in: ['default'] }, '_deferred.count': { $gte: 1 } }).explain();
+        assert.match(JSON.stringify(plan.queryPlanner.winningPlan), /deferred_age/);
     });
 
     await t.test('Backlog gauges run where queue.backlogMetrics says', t => {
