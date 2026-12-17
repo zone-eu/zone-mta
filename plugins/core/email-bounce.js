@@ -77,7 +77,7 @@ module.exports.init = function (app, done) {
         let rootNode = new MimeNode('multipart/report; report-type=delivery-status');
 
         // format Mailer Daemon address
-        let fromAddress = rootNode._convertAddresses(rootNode._parseAddresses(from)).replace(/\[HOSTNAME\]/gi, bounce.name || os.hostname());
+        let fromAddress = rootNode._convertAddresses(rootNode._parseAddresses(from)).replace(/\[HOSTNAME\]/gi, bounce.returnPathDomain || bounce.name || os.hostname());
 
         rootNode.setHeader('From', fromAddress);
         rootNode.setHeader('To', to);

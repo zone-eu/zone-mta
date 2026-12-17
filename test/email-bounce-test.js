@@ -253,3 +253,46 @@ test('Email bounce names its delivery-status fields after appName, per zone when
     assert.equal(result.fieldName, 'App1');
     assert.equal(result.warnings.length, 1);
 });
+
+test('Email bounce sends from the return path domain and reports the sending host', (_t, finishTest) => {
+    const app = createApp();
+    app.config.mailerDaemon = 'Mailer Daemon <mailer-daemon@[HOSTNAME]>';
+    emailBounce.init(app, () => {});
+
+    const queueBounce = app.hooks.get('queue:bounce');
+
+    const bounce = {
+        id: 'message-id',
+        sessionId: 'session-id',
+        zone: 'default',
+        from: 'sender@example.com',
+        to: [{ address: 'failed@example.com' }],
+        seq: '001',
+        headers: createHeaders(),
+        name: 'mta.example.com',
+        returnPathDomain: 'bounces.example.com',
+        arrivalDate: new Date('2026-03-25T10:00:00Z').toISOString(),
+        response: '550 5.1.1 No such user'
+    };
+
+    const maildrop = {
+        add(envelope, stream, callback) {
+            const chunks = [];
+            stream.on('data', chunk => chunks.push(chunk));
+            stream.on('error', callback);
+            stream.on('end', () => {
+                const message = Buffer.concat(chunks).toString();
+
+                assert.ok(/^From: Mailer Daemon <mailer-daemon@bounces\.example\.com>$/m.test(message));
+                assert.ok(/^Reporting-MTA: dns; mta\.example\.com$/m.test(message));
+
+                callback();
+            });
+        }
+    };
+
+    queueBounce(bounce, maildrop, err => {
+        assert.ifError(err);
+        finishTest();
+    });
+});
