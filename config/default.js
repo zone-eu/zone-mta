@@ -7,15 +7,25 @@ module.exports = {
     //user: 'nobody',
     //group: 'nogroup',
 
-    // App name to be used in the Received headers and greeting messages
+    // App name shown in the Received header added on delivery
     name: 'ZoneMTA',
+
+    // If true then the Received header added on delivery leaves out "(Authenticated sender: <login>)",
+    // so recipients do not see the SMTP AUTH or API user of the submitter
+    hideAuthenticatedSender: false,
 
     // App key for process name
     ident: 'zone-mta',
 
     // How long to wait (in ms) for child processes to finish the work they already have in
     // hand when shutting down. Once this passes the remaining processes are closed forcefully.
+    // The children stop draining exitFlushTimeout earlier, so their exit flush fits in it.
     shutdownTimeout: 10 * 1000,
+
+    // How long (in ms) a process that is exiting waits for the 'process:exit' plugin hooks and
+    // for its GELF messages to be sent before it exits anyway. At most a third of
+    // shutdownTimeout, a larger value is lowered to that with a warning.
+    exitFlushTimeout: 3 * 1000,
 
     dbs: {
         // database connection string
@@ -46,6 +56,12 @@ module.exports = {
         // Collection name for GridFS storage
         gfs: 'mail',
 
+        // GridFS chunk size. Larger chunks mean fewer chunk documents per message, each an insert,
+        // an index entry and an oplog entry, at the cost of one chunk buffer per open upload in worker memory
+        gfsChunkSizeBytes: 255 * 1024,
+        // Maximum number of MIME parts in a message, a message with more is rejected
+        maxChildNodes: 1000,
+
         // Collection name for the queue
         collection: 'zone-queue',
 
@@ -55,8 +71,29 @@ module.exports = {
         // default zone for any other mail not specified by zone
         defaultZone: 'default',
 
-        // remove messages from queue if not delivered or bounced before maxQueueTime
+        // one entry per retry of a deferred delivery: how long to wait before it, in milliseconds.
+        // The number of entries is the number of retries, and their sum is how long a delivery is
+        // retried before it is bounced, about 48 hours here. A zone can set its own deferTimes
+        deferTimes: [
+            5 /* 5 */, 7 /* 12 */, 8 /* 20 */, 25 /* 45 */, 75 /* 2h */, 120 /* 4h */, 240 /* 8h */, 240 /* 12h */, 240 /* 16h */, 240 /* 20h */, 240 /* 24h */,
+            240 /* 28h */, 240 /* 32h */, 240 /* 36h */, 240 /* 40h */, 240 /* 44h */, 240 /* 48h */
+        ].map(v => v * 60 * 1000),
+
+        // remove messages from queue if not delivered or bounced before maxQueueTime. Keep it
+        // longer than deferTimes adds up to, or a delivery expires before its last retry.
+        // A zone can set its own maxQueueTime, 0 disables expiry
         maxQueueTime: 30 * 24 * 3600 * 1000,
+
+        // refuse a message (451 on SMTP, 503 on HTTP) if it takes longer than this from
+        // the start of its upload to the answer, GC keeps a grace of at least twice this
+        maxIntakeTime: 5 * 60 * 1000,
+        // how long (ms) a zone stays marked empty after a delivery request found nothing to send in it,
+        // requests for a zone marked empty are answered without a MongoDB query
+        emptyZoneCacheTtl: 5 * 1000,
+
+        // how long (ms) a sender connection waits before asking for a delivery again after it got none,
+        // every request for a zone that is not marked empty is a MongoDB query
+        emptyQueuePollInterval: 1000,
 
         // log every poll query from queue
         logQueuePolling: false
@@ -89,10 +126,13 @@ module.exports = {
 
         // If authentication is enabled (config.smtpInterfaces.feeder.authentication is true) then make a HTTP
         // request with Authorization:Basic header to the specified URL. If it succeeds (HTTP response code 200),
-        // the the user is considered as authenticated
+        // the the user is considered as authenticated. A 4xx response rejects the credentials (535), no response,
+        // a 5xx response or a 408, 425 or 429 response fails the attempt as temporary (454)
         'core/http-auth': {
             enabled: false, // 'receiver'
-            url: 'http://localhost:12080/test-auth'
+            url: 'http://localhost:12080/test-auth',
+            // ms without an answer before the attempt fails as temporary (454)
+            timeout: 5000
         },
 
         // Validate message dropped to the API
@@ -146,6 +186,8 @@ module.exports = {
             },
             disableInterfaces: ['forwarder'], // do not bounce messages from this interface
             sendingZone: 'bounces',
+            // X-<appName>-Queue-ID and X-<appName>-Sender in the delivery report, without spaces or colons
+            appName: 'ZoneMTA',
 
             // Send a warning email about delayed delivery
             delayEmail: {
@@ -166,7 +208,9 @@ module.exports = {
                     },
                     // use same queue for handling bounces as for the original message
                     // if not set then default queue is used
-                    sendingZone: 'myzonename'
+                    sendingZone: 'myzonename',
+                    // if not set then default appName is used
+                    appName: 'ZoneMTA'
                 }
             }
         },
@@ -228,6 +272,9 @@ module.exports = {
         feeder: {
             enabled: true,
 
+            // name in the SMTP greeting, "220 <hostname> ESMTP Welcome to <name>", the interface key if not set
+            name: 'ZoneMTA',
+
             // should it use HAProxy PROXY protocol?
             useProxy: false,
 
@@ -238,6 +285,10 @@ module.exports = {
 
             // max message size in bytes
             maxSize: 30 * 1024 * 1024, // 30 MB
+
+            // an oversized message is still read to the end so the client gets the 552,
+            // but past maxSize times this factor the connection is closed
+            maxSizeDrainFactor: 2,
 
             // bind to localhost only
             host: '127.0.0.1',
@@ -320,12 +371,21 @@ module.exports = {
 
         // hardcoded user credentials for the example authentication URL 'http://localhost:12080/test-auth'
         user: 'zone', // username for the static example auth url
-        pass: 'test' // password for the static example auth url
+        pass: 'test', // password for the static example auth url
+
+        // HTTP Basic Auth for the API. When enabled, every route except /health and /ready requires these
+        // credentials, /metrics included. The API refuses to start with it enabled and no credentials set
+        basicAuth: {
+            enabled: false,
+            user: '',
+            pass: ''
+        }
     },
 
     // Data channel server for retrieving info about messages to be delivered
     queueServer: {
-        // Set to false to disable any queue processing. Server would accept messages but would not send anything
+        // Set to false to disable any queue processing. Server would accept messages but would not send anything.
+        // The server itself keeps running, receiver processes store messages through it
         enabled: true,
         port: 12081,
         // bind to localhost only
@@ -412,12 +472,22 @@ module.exports = {
             // Use it if you can not use IPv6
             ignoreIPv6: true,
 
+            // If true then this instance routes and queues messages for this zone but runs no
+            // sender processes for it, delivery is left to other instances that share the database
+            disabledDelivery: false,
+
             // How many child processes to run for this zone
             processes: 1,
             // How many parallel connections to open for this Sending Zone per process.
             // Local IP addresses from the pool are randomly distributed between
             // the connections.
             connections: 10,
+
+            // Retry schedule and queue lifetime for this zone instead of queue.deferTimes and
+            // queue.maxQueueTime. Each deferTimes entry is one retry, so this schedule retries 4
+            // times over 2h45m and then bounces; maxQueueTime 0 disables expiry
+            // deferTimes: [5 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000, 2 * 3600 * 1000],
+            // maxQueueTime: 24 * 3600 * 1000,
 
             // Throttling applies per connection in a process
             // throttling: '100 messages/second', // max messages per minute, hour or second
@@ -504,7 +574,7 @@ module.exports = {
 
     blacklist: {
         // when an IP is blacklisted then disable using this ip for a domain for the next ttl ms
-        // this is in memory only, so if you restart or reload the server the blacklist gets cleared
+        // entries are stored in MongoDB, a restart keeps them; list and delete them with the /blacklist API
         ttl: 1 * 60 * 60 * 1000
     },
 
