@@ -24,7 +24,8 @@ module.exports = {
 
     // How long (in ms) a process that is exiting waits for the 'process:exit' plugin hooks and
     // for its GELF messages to be sent before it exits anyway. At most a third of
-    // shutdownTimeout, a larger value is lowered to that with a warning.
+    // shutdownTimeout, a larger value is lowered to that with a warning. The master also waits
+    // up to this long for the 'app:shutdown' hooks before it starts closing down.
     exitFlushTimeout: 3 * 1000,
 
     dbs: {

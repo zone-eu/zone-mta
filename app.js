@@ -249,15 +249,8 @@ let stop = code => {
         closeServices(code); // eslint-disable-line no-use-before-define
     };
     setTimeout(closeAll, timeouts.exitFlushTimeout).unref();
-    if (!plugins.handler || typeof plugins.handler.runHooks !== 'function') {
-        return closeAll();
-    }
-    plugins.handler.runHooks('app:shutdown', [code], err => {
-        if (err) {
-            log.error('Plugins', '"app:shutdown" hook failed. %s', err.message);
-        }
-        closeAll();
-    });
+    // all plugins at once, so one slow hook does not use up the time of the others
+    plugins.runHooksParallel('app:shutdown', [code], closeAll);
 };
 
 let closeServices = code => {
