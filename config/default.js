@@ -359,9 +359,13 @@ module.exports = {
         user: 'zone', // username for the static example auth url
         pass: 'test', // password for the static example auth url
 
-        // if true, every route except /health, /ready and /metrics requires HTTP Basic Auth with user and pass above.
-        // The API refuses to start with it enabled and the example credentials
-        basicAuth: false
+        // HTTP Basic Auth for the API. When enabled, every route except /health and /ready requires these
+        // credentials, /metrics included. The API refuses to start with it enabled and no credentials set
+        basicAuth: {
+            enabled: false,
+            user: '',
+            pass: ''
+        }
     },
 
     // Data channel server for retrieving info about messages to be delivered
