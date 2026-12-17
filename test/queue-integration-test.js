@@ -15,6 +15,7 @@ config.dns.caching = true;
 const { getMxConnectDnsOptions } = require('../lib/ip-tools');
 const db = require('../lib/db');
 const MailQueue = require('../lib/mail-queue');
+const sendingZone = require('../lib/sending-zone');
 const RemoteQueue = require('../lib/remote-queue');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
@@ -27,7 +28,16 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     const databaseName = 'zone_mta_test_' + suffix;
     const domain = suffix + '.test';
     const dnsKey = 'resolve_' + domain + '_MX';
-    const options = { collection: 'deliveries', gfs: config.queue.gfs, instanceId: 'queue-test', maxQueueTime: 60000 };
+    const chunkSize = 64 * 1024;
+    config.queue.gfsChunkSizeBytes = chunkSize;
+    const options = {
+        collection: 'deliveries',
+        gfs: config.queue.gfs,
+        gfsChunkSizeBytes: chunkSize,
+        instanceId: 'queue-test',
+        maxQueueTime: 60000,
+        emptyZoneCacheTtl: 7000
+    };
     const queue = new MailQueue(options);
 
     Object.assign(config.dbs, {
@@ -56,10 +66,14 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     assert.equal(db.senderDb.databaseName, databaseName);
 
     const delayed = [];
+    const bounced = [];
     plugins.handler = {
         runHooks(name, args, callback) {
             if (name === 'queue:delayed') {
                 delayed.push(args[2]);
+            }
+            if (name === 'queue:bounce') {
+                bounced.push(args[0]);
             }
             setImmediate(callback);
         },
@@ -68,10 +82,19 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
 
     const deliveries = db.senderDb.collection(options.collection);
     const stale = await deliveries.insertOne({ locked: true, assigned: options.instanceId });
+    // the key order of earlier versions, rebuilt by init
+    await deliveries.createIndex({ sendingZone: 1, queued: 1, locked: 1, assigned: 1, domain: 1 }, { name: 'search_next' });
     await invoke(queue, 'init');
     assert.equal((await deliveries.findOne({ _id: stale.insertedId })).locked, false);
     await deliveries.deleteOne({ _id: stale.insertedId });
-    assert.ok((await deliveries.indexes()).some(index => index.name === 'search_next'));
+    assert.equal((await db.senderDb.collection(options.collection + '.schema').findOne({ _id: 'indexes' })).version, 1);
+    assert.deepEqual((await deliveries.indexes()).find(index => index.name === 'search_next').key, {
+        sendingZone: 1,
+        locked: 1,
+        assigned: 1,
+        queued: 1,
+        domain: 1
+    });
 
     await t.test('Suppresses, defers, retries and deletes stored deliveries', async t => {
         config.api.host = '127.0.0.1';
@@ -104,6 +127,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         const file = await queue.mongodb.collection(options.gfs + '.files').findOne({ filename: 'message ' + id });
         assert.equal(file.contentType, 'message/rfc822');
         assert.equal(file.metadata.contentType, 'message/rfc822');
+        assert.equal(file.chunkSize, chunkSize);
         assert.deepEqual(await buffer(queue.retrieve(id)), message);
 
         const zone = 'default';
@@ -130,19 +154,359 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(delayed[0].first, retry._deferred.first);
         await invoke(queue, 'remove', id, retry.seq);
         assert.equal(await invoke(queue, 'shift', zone), false);
+        assert.equal(queue.cache.data.get('empty:' + zone).ttl, options.emptyZoneCacheTtl);
         assert.equal(await invoke(queue, 'getInfo', id), false);
         assert.equal(await invoke(queue, 'getMeta', id), false);
         assert.deepEqual(await suppressionRequest('DELETE', { id: suppressed.id }), { deleted: suppressed.id });
+        const { suppressed: byQuery } = await suppressionRequest('POST', { domain: 'example.org' });
+        const queryDelete = await fetch(url + '?id=' + byQuery.id, { method: 'DELETE' });
+        assert.deepEqual(await queryDelete.json(), { deleted: byQuery.id });
+        const repeatedDelete = await fetch(url + '?id=' + suppressed.id + '&id=' + suppressed.id, { method: 'DELETE' });
+        assert.deepEqual(await repeatedDelete.json(), { error: 'Only one entry ID can be deleted per request' });
         assert.deepEqual(await suppressionRequest('GET'), { suppressed: [] });
+    });
+
+    await t.test('Indexes are rebuilt when they change and dropped when marked', async () => {
+        const collection = queue.mongodb.collection('index-setup');
+        await collection.createIndex({ a: 1 }, { name: 'retired' });
+        await collection.createIndex({ b: 1 }, { name: 'kept' });
+        await collection.createIndex({ c: 1 }, { name: 'expiring', expireAfterSeconds: 60 });
+        const since = async name => (await collection.aggregate([{ $indexStats: {} }]).toArray()).find(stats => stats.name === name).accesses.since;
+        const keptSince = await since('kept');
+
+        await queue.ensureIndexes([
+            { collection: 'index-setup', drop: true, index: { name: 'retired', key: { a: 1 } } },
+            { collection: 'index-setup', index: { name: 'kept', key: { b: 1 } } },
+            { collection: 'index-setup', index: { name: 'expiring', key: { c: 1 }, expireAfterSeconds: 0 } },
+            { collection: 'index-setup-missing', drop: true, index: { name: 'retired', key: { a: 1 } } }
+        ]);
+
+        const indexes = Object.fromEntries((await collection.indexes()).map(index => [index.name, index]));
+        assert.equal(indexes.retired, undefined);
+        assert.deepEqual(indexes.kept.key, { b: 1 });
+        assert.deepEqual(await since('kept'), keptSince, 'an unchanged index is not rebuilt');
+        assert.equal(indexes.expiring.expireAfterSeconds, 0);
+        await collection.drop();
+    });
+
+    await t.test('An older index version leaves indexes set up by a newer one alone', async () => {
+        const versions = queue.mongodb.collection(options.collection + '.schema');
+        const collection = queue.mongodb.collection('index-version');
+        const schema = version => ({ version, indexes: [{ collection: 'index-version', index: { name: 'added', key: { a: 1 } } }] });
+        const stored = async () => (await versions.findOne({ _id: 'indexes' })).version;
+
+        await versions.updateOne({ _id: 'indexes' }, { $set: { version: 5 } });
+        assert.equal(await queue.applyIndexSchema(schema(4)), false);
+        assert.equal(await collection.countDocuments(), 0);
+        assert.deepEqual(await collection.indexes().catch(() => []), []);
+        assert.equal(await stored(), 5);
+
+        assert.equal(await queue.applyIndexSchema(schema(6)), true);
+        assert.ok((await collection.indexes()).some(index => index.name === 'added'));
+        assert.equal(await stored(), 6);
+
+        assert.equal(await queue.applyIndexSchema(schema(6)), true);
+        assert.equal(await stored(), 6);
+
+        // a newer version raising the stored one while the setup runs stops it before the next index
+        let checks = 0;
+        const raisedMeanwhile = async () => ++checks > 1;
+        await collection.dropIndex('added');
+        assert.equal(
+            await queue.ensureIndexes(
+                [
+                    { collection: 'index-version', index: { name: 'first', key: { b: 1 } } },
+                    { collection: 'index-version', index: { name: 'added', key: { a: 1 } } }
+                ],
+                raisedMeanwhile
+            ),
+            false
+        );
+        assert.deepEqual((await collection.indexes()).map(index => index.name).sort(), ['_id_', 'first']);
+        await collection.drop();
+    });
+
+    await t.test('Claiming a delivery does not read rows that cannot be claimed', async () => {
+        const zone = 'claim-index';
+        const due = new Date(Date.now() - 60000);
+        const rows = [];
+        for (let i = 0; i < 200; i++) {
+            rows.push({ id: 'locked' + i, seq: '001', sendingZone: zone, queued: due, locked: true, assigned: options.instanceId, domain: 'example.com' });
+            rows.push({ id: 'other' + i, seq: '001', sendingZone: zone, queued: due, locked: false, assigned: 'other-instance', domain: 'example.com' });
+        }
+        rows.push({ id: 'claimable', seq: '001', sendingZone: zone, queued: new Date(), locked: false, assigned: 'no', domain: 'example.com' });
+        await deliveries.insertMany(rows);
+
+        await queue.mongodb.command({ profile: 2 });
+        try {
+            // the claimed row has no stored message, so shift deletes it and finds nothing else
+            assert.equal(await invoke(queue, 'shift', zone), false);
+        } finally {
+            await queue.mongodb.command({ profile: 0 });
+        }
+
+        const claim = await queue.mongodb
+            .collection('system.profile')
+            .findOne({ op: 'command', 'command.findAndModify': options.collection, 'command.query.sendingZone': zone });
+        assert.equal(claim.planSummary, 'IXSCAN { sendingZone: 1, locked: 1, assigned: 1, queued: 1, domain: 1 }');
+        assert.ok(claim.keysExamined <= 3, `keysExamined ${claim.keysExamined}`);
+        await deliveries.deleteMany({ sendingZone: zone });
+    });
+
+    await t.test('Deliveries locked by a disconnected client are unlocked at once', async () => {
+        const zone = 'default';
+        const id = 'disconnected';
+        await invoke(queue, 'store', id, Readable.from([Buffer.from('From: sender@example.net\r\n\r\nHello')]));
+        await invoke(queue, 'setMeta', id, { from: 'sender@example.net', headers: [] });
+        await invoke(queue, 'push', id, { from: 'sender@example.net', to: ['rcpt@example.com'], headers: [] });
+        queue.cache.remove('empty:' + zone);
+
+        const delivery = await invoke(queue, 'shift', zone, { lockOwner: 'gone' });
+        assert.equal((await deliveries.findOne({ id, seq: delivery.seq })).locked, true);
+        assert.equal(await invoke(queue, 'shift', zone, { lockOwner: 'other' }), false);
+
+        assert.equal(await invoke(queue, 'releaseLockOwner', 'gone'), 1);
+        assert.equal((await deliveries.findOne({ id, seq: delivery.seq })).locked, false);
+        assert.equal(await invoke(queue, 'releaseLockOwner', 'gone'), 0);
+
+        queue.cache.remove('empty:' + zone);
+        const retry = await invoke(queue, 'shift', zone, { lockOwner: 'other' });
+        assert.equal(retry.seq, delivery.seq);
+        await invoke(queue, 'releaseDelivery', retry);
+        assert.equal(await invoke(queue, 'getMeta', id), false);
     });
 
     await t.test('Garbage collection deletes the contents of an expired delivery', async () => {
         await invoke(queue, 'store', 'expired', Readable.from([Buffer.from('expired message')]));
+        assert.equal((await queue.mongodb.collection(options.gfs + '.files').findOne({ filename: 'message expired' })).chunkSize, chunkSize);
         await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'expired', seq: '001', locked: false });
         await queue.clearGarbage();
         assert.equal(await invoke(queue, 'getDelivery', 'expired', '001'), false);
         assert.equal(await invoke(queue, 'getMeta', 'expired'), false);
         assert.equal(await queue.mongodb.collection(options.gfs + '.chunks').countDocuments(), 0);
+        // no envelope sender to address a bounce to
+        assert.equal(bounced.length, 0);
+    });
+
+    await t.test('Garbage collection bounces an expired delivery', async () => {
+        const created = new Date(1000);
+        await invoke(queue, 'store', 'bounced', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'bounced', {
+            from: 'sender@example.com',
+            to: ['rcpt@example.net'],
+            interface: 'feeder',
+            headers: [{ key: 'subject', line: 'Subject: test' }]
+        });
+        await deliveries.insertOne({
+            _id: ObjectId.createFromTime(1),
+            id: 'bounced',
+            seq: '001',
+            recipient: 'rcpt@example.net',
+            sendingZone: 'default',
+            sessionId: 'session',
+            created,
+            locked: false,
+            _deferred: { count: 3, response: '451 4.7.1 Try again later' }
+        });
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'bounced', '001'), false);
+        assert.equal(bounced.length, 1);
+        assert.equal(bounced[0].id, 'bounced');
+        assert.equal(bounced[0].from, 'sender@example.com');
+        assert.equal(bounced[0].to, 'rcpt@example.net');
+        assert.equal(bounced[0].zone, 'default');
+        assert.deepEqual(bounced[0].arrivalDate, created);
+        assert.equal(bounced[0].headers.getFirst('subject'), 'test');
+        assert.equal(bounced[0].category, 'expired');
+        assert.match(bounced[0].response, /maximum queue time, last error: 451 4\.7\.1 Try again later$/);
+    });
+
+    await t.test('Garbage collection bounces an expired delivery with the bounce a sender could not queue', async () => {
+        await invoke(queue, 'store', 'rejected', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'rejected', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({
+            _id: ObjectId.createFromTime(1),
+            id: 'rejected',
+            seq: '001',
+            recipient: 'rcpt@example.net',
+            locked: false,
+            _bounce: { category: 'recipient', response: '550 5.1.1 User unknown' }
+        });
+        let bouncedBefore = bounced.length;
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'rejected', '001'), false);
+        assert.equal(bounced.length, bouncedBefore + 1);
+        assert.equal(bounced.at(-1).category, 'recipient');
+        assert.equal(bounced.at(-1).response, '550 5.1.1 User unknown');
+    });
+
+    await t.test('A delivery marked for a bounce is deferred without a delay notice', async () => {
+        await invoke(queue, 'store', 'marked', Readable.from([Buffer.from('rejected message')]));
+        await invoke(queue, 'setMeta', 'marked', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({ id: 'marked', seq: '001', recipient: 'rcpt@example.net', locked: true, _deferred: { first: 1, last: 1, count: 1 } });
+        const marker = { category: 'recipient', response: '550 5.1.1 User unknown' };
+        assert.equal(await invoke(queue, 'markBounce', 'marked', '001', marker), true);
+        assert.equal(await invoke(queue, 'markBounce', 'missing', '001', marker), false);
+
+        let delayedBefore = delayed.length;
+        await invoke(queue, 'deferDelivery', { id: 'marked', seq: '001' }, 1000, { response: marker.response });
+        assert.equal(delayed.length, delayedBefore);
+
+        let delivery = await invoke(queue, 'getDelivery', 'marked', '001');
+        assert.equal(delivery.locked, false);
+        assert.equal(delivery._bounce.category, 'recipient');
+        await invoke(queue, 'removeMessage', 'marked');
+    });
+
+    await t.test('Garbage collection removes an expired delivery with an empty envelope sender without a bounce', async () => {
+        await invoke(queue, 'store', 'nullsender', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'nullsender', { from: '', headers: [] });
+        await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'nullsender', seq: '001', recipient: 'rcpt@example.net', locked: false });
+        let bouncedBefore = bounced.length;
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'nullsender', '001'), false);
+        assert.equal(await invoke(queue, 'getMeta', 'nullsender'), false);
+        assert.equal(bounced.length, bouncedBefore);
+    });
+
+    await t.test('Garbage collection expires each zone by its own maxQueueTime', async () => {
+        sendingZone.sendingZonelist.set('short', { maxQueueTime: 1000 });
+        sendingZone.sendingZonelist.set('kept', { maxQueueTime: 0 });
+        sendingZone.sendingZonelist.set('global', { maxQueueTime: false });
+        // distinct ids created at a given second
+        const at = seconds => ObjectId.createFromHexString(seconds.toString(16).padStart(8, '0') + randomUUID().replace(/-/g, '').slice(0, 16));
+        const recent = () => at(Math.round(Date.now() / 1000) - 10);
+        const old = () => at(1);
+        const rows = [
+            ['short', recent],
+            ['kept', old],
+            ['global', recent],
+            ['global', old],
+            // a zone that is no longer configured falls back to the global maxQueueTime
+            ['removed', old]
+        ];
+        try {
+            await deliveries.insertMany(rows.map(([zone, _id], i) => ({ _id: _id(), id: 'zones' + i, seq: '001', sendingZone: zone, locked: false })));
+            await queue.clearGarbage();
+        } finally {
+            ['short', 'kept', 'global'].forEach(zone => sendingZone.sendingZonelist.delete(zone));
+        }
+
+        const left = (await deliveries.find({ id: /^zones/ }).toArray()).map(row => row.id).sort();
+        assert.deepEqual(left, ['zones1', 'zones2']);
+        await deliveries.deleteMany({ id: /^zones/ });
+    });
+
+    await t.test('Garbage collection keeps an expired delivery whose bounce could not be queued', async () => {
+        await invoke(queue, 'store', 'unbounced', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'unbounced', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'unbounced', seq: '001', recipient: 'rcpt@example.net', locked: false });
+
+        let runHooks = plugins.handler.runHooks;
+        plugins.handler.runHooks = (name, args, callback) => setImmediate(() => callback(name === 'queue:bounce' ? new Error('Queue unavailable') : null));
+        try {
+            await queue.clearGarbage();
+        } finally {
+            plugins.handler.runHooks = runHooks;
+        }
+
+        let delivery = await invoke(queue, 'getDelivery', 'unbounced', '001');
+        assert.equal(delivery.locked, true);
+        assert.equal(delivery.assigned, options.instanceId);
+        assert.equal(delivery._bounce.category, 'expired');
+        await invoke(queue, 'removeMessage', 'unbounced');
+    });
+
+    await t.test('Reports how long due deliveries wait to be picked up', async () => {
+        const queueServerEnabled = config.queueServer.enabled;
+        config.queueServer.enabled = false;
+        config.zones.outbound = { pool: 'default' };
+        config.zones.retired = { pool: 'default', disabled: true };
+        await promisify(sendingZone.init)(queue);
+        config.queueServer.enabled = queueServerEnabled;
+        delete config.zones.outbound;
+        delete config.zones.retired;
+
+        const now = Date.now();
+        const rows = [
+            { sendingZone: 'default', queued: new Date(now - 3000), locked: false },
+            { sendingZone: 'default', queued: new Date(now - 10 * 60 * 1000), locked: false, _deferred: { count: 0 } },
+            { sendingZone: 'default', queued: new Date(now - 10 * 60 * 1000), locked: true },
+            { sendingZone: 'default', queued: new Date(now - 3000), locked: false, _deferred: { count: 1 } },
+            { sendingZone: 'default', queued: new Date(now - 3 * 60 * 1000), locked: false, _deferred: { count: 4 } },
+            { sendingZone: 'default', queued: new Date(now - 3 * 60 * 1000), locked: true, _deferred: { count: 2 } },
+            { sendingZone: 'default', queued: new Date(now + 60 * 1000), locked: false },
+            { sendingZone: 'default', queued: new Date(now + 60 * 1000), locked: false, _deferred: { count: 1 } },
+            { sendingZone: 'bounces', queued: new Date(now - 10 * 1000), locked: false },
+            { sendingZone: 'bounces', queued: new Date(now - 10 * 1000), locked: false },
+            { sendingZone: 'outbound', queued: new Date(now - 90 * 1000), locked: false, _deferred: { count: 1 } },
+            { sendingZone: 'retired', queued: new Date(now - 3000), locked: false }
+        ];
+        const { insertedIds } = await deliveries.insertMany(rows);
+
+        await queue.pickupDelayUpdate();
+        await deliveries.deleteMany({ _id: { $in: Object.values(insertedIds) } });
+
+        const { values } = await promClient.register.getSingleMetric('zonemta_pickup_delay_buckets').get();
+        const counted = {};
+        values.forEach(sample => {
+            if (sample.value) {
+                counted[[sample.labels.zone, sample.labels.attempt, sample.labels.bucket].join(' ')] = sample.value;
+            }
+        });
+        assert.deepEqual(counted, {
+            'default first 01_1-5s': 1,
+            'default first 07_>5m': 1,
+            'default retry 01_1-5s': 1,
+            'default retry 06_2-5m': 1,
+            'bounces first 02_5-15s': 2,
+            'outbound retry 05_1-2m': 1
+        });
+        assert.deepEqual([...new Set(values.map(sample => sample.labels.zone))].sort(), ['bounces', 'default', 'outbound']);
+        assert.equal(values.length, 3 * 2 * 8);
+    });
+
+    await t.test('Reports how long ago deferred deliveries were queued', async () => {
+        const queueServerEnabled = config.queueServer.enabled;
+        config.queueServer.enabled = false;
+        config.zones.outbound = { pool: 'default' };
+        config.zones.retired = { pool: 'default', disabled: true };
+        await promisify(sendingZone.init)(queue);
+        config.queueServer.enabled = queueServerEnabled;
+        delete config.zones.outbound;
+        delete config.zones.retired;
+
+        const now = Date.now();
+        const minutes = n => new Date(now - n * 60 * 1000);
+        const rows = [
+            { sendingZone: 'default', created: minutes(2), _deferred: { count: 1 } },
+            { sendingZone: 'default', created: minutes(90), _deferred: { count: 3 } },
+            { sendingZone: 'default', created: minutes(90), _deferred: { count: 4 } },
+            { sendingZone: 'default', created: minutes(5 * 24 * 60), _deferred: { count: 17 } },
+            { sendingZone: 'default', created: minutes(90), _deferred: { count: 0 } },
+            { sendingZone: 'default', created: minutes(90) },
+            { sendingZone: 'bounces', created: minutes(20), _deferred: { count: 1 } },
+            { sendingZone: 'outbound', created: minutes(30 * 60), _deferred: { count: 9 } },
+            { sendingZone: 'retired', created: minutes(20), _deferred: { count: 1 } }
+        ];
+        const { insertedIds } = await deliveries.insertMany(rows);
+
+        await queue.deferredAgeUpdate();
+        await deliveries.deleteMany({ _id: { $in: Object.values(insertedIds) } });
+
+        const { values } = await promClient.register.getSingleMetric('zonemta_deferred_age_buckets').get();
+        const counted = {};
+        values.forEach(sample => {
+            if (sample.value) {
+                counted[sample.labels.zone + ' ' + sample.labels.bucket] = sample.value;
+            }
+        });
+        assert.deepEqual(counted, { 'default 00_<5m': 1, 'default 04_1-2h': 2, 'default 10_>72h': 1, 'bounces 02_15-30m': 1, 'outbound 08_24-48h': 1 });
+        assert.deepEqual([...new Set(values.map(sample => sample.labels.zone))].sort(), ['bounces', 'default', 'outbound']);
+        assert.equal(values.length, 3 * 11);
     });
 
     await t.test('Garbage collection reclaims the deliveries of an instance that is gone', async () => {
@@ -196,5 +560,20 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await sender.mtaStsHandler.cache.set(domain, policy);
         assert.deepEqual(await sender.mtaStsHandler.cache.get(domain), policy);
         assert.ok((await db.redis.ttl('sts:' + domain)) > 0);
+    });
+
+    await t.test('Stopping the queue waits for a disconnected client to be unlocked', async () => {
+        const zone = 'default';
+        const id = 'stopping';
+        await invoke(queue, 'store', id, Readable.from([Buffer.from('From: sender@example.net\r\n\r\nHello')]));
+        await invoke(queue, 'setMeta', id, { from: 'sender@example.net', headers: [] });
+        await invoke(queue, 'push', id, { from: 'sender@example.net', to: ['rcpt@example.com'], headers: [] });
+        queue.cache.remove('empty:' + zone);
+
+        const delivery = await invoke(queue, 'shift', zone, { lockOwner: 'stopped' });
+        queue.releaseLockOwner('stopped');
+        await queue.stop();
+        await db.mongoclient.connect();
+        assert.equal((await deliveries.findOne({ id, seq: delivery.seq })).locked, false);
     });
 });

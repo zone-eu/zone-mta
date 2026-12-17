@@ -2,8 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const child_process = require('node:child_process');
 
-const { SendingZone } = require('../lib/sending-zone');
+const config = require('@zone-eu/wild-config');
+const Headers = require('@zone-eu/mailsplit').Headers;
+const { SendingZone, findByHeaders } = require('../lib/sending-zone');
+const log = require('npmlog');
 
 test('#speedometer spaces sequential deliveries evenly', () => {
     let zone = new SendingZone('test', { throttling: '10 messages/second' }, false);
@@ -46,4 +50,91 @@ test('#speedometer spaces sequential deliveries evenly', () => {
 
     let gaps = releases.slice(1).map((release, i) => release - releases[i]);
     assert.deepEqual(gaps, [101, 101, 101, 101, 101, 101]);
+});
+
+test('#spawnSenders starts no sender for a zone with disabledDelivery', async () => {
+    let originalFork = child_process.fork;
+    let forked = 0;
+    child_process.fork = () => {
+        forked++;
+        throw new Error('Unexpected fork');
+    };
+
+    try {
+        let zone = new SendingZone('test', { disabledDelivery: true }, false, { closing: false });
+        await new Promise(resolve => zone.spawnSenders(resolve));
+        await new Promise(resolve => zone.spawnSender(resolve));
+        assert.strictEqual(forked, 0);
+        assert.strictEqual(zone.children.size, 0);
+    } finally {
+        child_process.fork = originalFork;
+    }
+});
+
+test('#generateReceivedHeader names the authenticated sender unless hideAuthenticatedSender is set', t => {
+    let zone = new SendingZone('test', {}, false);
+    let delivery = {
+        id: 'abc',
+        seq: '001',
+        origin: '192.0.2.1',
+        transhost: 'client.example.com',
+        transtype: 'ESMTPSA',
+        user: 'user@example.com',
+        recipient: 'rcpt@example.com'
+    };
+    let original = config.hideAuthenticatedSender;
+    t.after(() => {
+        config.hideAuthenticatedSender = original;
+    });
+
+    config.hideAuthenticatedSender = false;
+    assert.match(zone.generateReceivedHeader(delivery, 'mta.example.com'), /\(Authenticated sender: user@example\.com\)/);
+
+    config.hideAuthenticatedSender = true;
+    let header = zone.generateReceivedHeader(delivery, 'mta.example.com');
+    assert.doesNotMatch(header, /Authenticated sender|user@example\.com/);
+    assert.match(header, /^Received: from client\.example\.com \[192\.0\.2\.1\]\r\n by mta\.example\.com/);
+});
+
+test('#findByHeaders matches routingHeaders without init()', () => {
+    // a receiver process matches headers but never runs init(), only the master does
+    let zones = config.zones;
+    config.zones = Object.assign({}, zones, {
+        Routed: { routingHeaders: { 'X-Route-Test': 'Yes' } },
+        off: { disabled: true, routingHeaders: { 'X-Route-Off': 'yes' } }
+    });
+
+    let headers = line => new Headers(Buffer.from(line + '\r\n\r\n'));
+
+    try {
+        assert.strictEqual(findByHeaders(headers('X-Route-Test: yes')), 'routed');
+        assert.strictEqual(findByHeaders(headers('x-route-test:  YES ')), 'routed');
+        assert.strictEqual(findByHeaders(headers('X-Route-Test: no')), false);
+        assert.strictEqual(findByHeaders(headers('X-Route-Off: yes')), false);
+    } finally {
+        config.zones = zones;
+    }
+});
+
+test('A zone warns when its maxQueueTime ends before its retry schedule does', () => {
+    let warnings = [];
+    let originalWarn = log.warn;
+    log.warn = (...args) => warnings.push(args);
+    try {
+        let deferTimes = [5 * 60 * 1000];
+        [
+            ['short', { maxQueueTime: 60 * 1000, deferTimes }, {}],
+            ['long', { maxQueueTime: 60 * 60 * 1000, deferTimes }, {}],
+            ['disabled', { maxQueueTime: 0, deferTimes }, {}],
+            // a child process has no queue and leaves the warning to the master
+            ['child', { maxQueueTime: 60 * 1000, deferTimes }, false]
+        ].forEach(([name, zone, queue]) => new SendingZone(name, zone, false, queue));
+    } finally {
+        log.warn = originalWarn;
+    }
+
+    assert.deepEqual(
+        warnings.map(args => args[2]),
+        ['short']
+    );
 });
