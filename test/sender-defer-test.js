@@ -47,7 +47,6 @@ test('DEFER carries the names the bounce plugin reports', async t => {
 
 test('A blacklist response is deferred also when the pool is exhausted, a bounce message is given up', () => {
     let sender = Object.create(Sender.prototype);
-    // every address of the pool blocked for the domain used to turn the deferral into a bounce
     assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, 'sender@example.com'), 'defer');
     assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, ''), 'reject');
     // other categories keep their rule
