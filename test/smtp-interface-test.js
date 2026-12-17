@@ -391,6 +391,50 @@ test('An oversized message past the drain limit closes the connection', async t 
     assert.ok(!/\r\n(552|421) /.test(received()));
 });
 
+test('A store error that never reaches the size limiter still answers the client at the dot', async t => {
+    // eg. a second analyzer in the chain rejects while the first one reads without passing errors back
+    let { waitFor } = await sendLargeMessage(t, {
+        add(envelope, source, callback) {
+            source.once('data', () => {
+                source.pause();
+                let err = new Error('Message rejected by the second scanner');
+                err.name = 'SMTPResponse';
+                err.responseCode = 554;
+                callback(err);
+            });
+        }
+    });
+    await waitFor(/\r\n554 Message rejected by the second scanner/);
+});
+
+test('Several errors on an oversized message drain it once', async t => {
+    let warnings = [];
+    let originalWarn = log.warn;
+    log.warn = (...args) => warnings.push(util.format(...args.slice(1)));
+    t.after(() => {
+        log.warn = originalWarn;
+    });
+
+    let { socket, within, closed } = await openDataSession(
+        t,
+        {
+            add(envelope, source, callback) {
+                source.resume();
+                source.once('error', err => {
+                    // two analyzers reporting the same failure
+                    source.emit('error', new Error('Scanner gave up'));
+                    callback(err);
+                });
+            }
+        },
+        1024 * 1024
+    );
+
+    socket.write(messageOfSize(3 * 1024));
+    await within(closed);
+    assert.strictEqual(warnings.filter(line => line.includes('DRAINLIMIT')).length, 1);
+});
+
 function runHandleMessage(hookError, dropError, done) {
     let originalHandler = plugins.handler;
     plugins.handler = {
