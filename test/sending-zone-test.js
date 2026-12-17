@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const child_process = require('node:child_process');
 
 const config = require('@zone-eu/wild-config');
+const Blacklist = require('../lib/blacklist');
 const Headers = require('@zone-eu/mailsplit').Headers;
 const { SendingZone, findByHeaders, getDeferTimes, getMaxQueueTime } = require('../lib/sending-zone');
 const log = require('npmlog');
@@ -248,4 +249,27 @@ test('retryFromAnyInstance settings are read from text and checked', t => {
     }
     assert.equal(warnings.length, 5);
     assert.match(warnings[0][3], /zones\.anyretry\.retryFromAnyInstanceAfter/);
+});
+
+test('A blacklisted delivery waits for the first block to end when every pool address is blocked', () => {
+    let blacklist = new Blacklist({ instanceId: 'test', mongodb: null, options: {} });
+    let now = Date.now();
+    let block = (address, ms) => blacklist.entries.set(Blacklist.key('example.com', address), { address, domain: 'example.com', expires: new Date(now + ms) });
+
+    let deferred = [];
+    let queue = { blacklist, deferDelivery: (delivery, ttl, responseData, callback) => deferred.push(ttl) && callback() };
+    let zone = new SendingZone('pool', { pool: [{ address: '192.0.2.1' }, { address: '192.0.2.2' }] }, false, queue);
+    let defer = () =>
+        zone.deferDelivery({ id: 'a', seq: '001', domain: 'example.com' }, 5 * 60 * 1000, { category: 'blacklist', address: '192.0.2.1' }, () => false);
+
+    // one clean address left: the schedule applies
+    block('192.0.2.1', 3600 * 1000);
+    defer();
+    assert.equal(deferred.pop(), 5 * 60 * 1000);
+
+    // every address blocked: wait for the earlier block to end
+    block('192.0.2.2', 30 * 60 * 1000);
+    defer();
+    let ttl = deferred.pop();
+    assert.ok(ttl > 29 * 60 * 1000 && ttl <= 30 * 60 * 1000, `ttl ${ttl}`);
 });
