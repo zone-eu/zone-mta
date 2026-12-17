@@ -25,7 +25,9 @@ function buildMessage() {
     for (let i = 0; i < 1100; i++) {
         lines.push('--BOUNDARY', 'Content-Type: text/plain', '', 'part ' + i);
     }
-    let filler = Buffer.alloc(3 * 1024 * 1024, 'a').toString('base64').replace(/.{76}/g, '$&\r\n');
+    let filler = Buffer.alloc(3 * 1024 * 1024, 'a')
+        .toString('base64')
+        .replace(/.{76}/g, '$&\r\n');
     lines.push('--BOUNDARY', 'Content-Type: application/octet-stream', 'Content-Transfer-Encoding: base64', '', filler, '--BOUNDARY--', '');
     return Buffer.from(lines.join('\r\n'));
 }
@@ -181,4 +183,21 @@ test('Message over the default MIME node limit is accepted with a higher maxChil
         assert.ifError(result.err);
         finishTest();
     });
+});
+
+test('maxChildNodes from text config is read as a number, and an unusable one keeps the default limit', async () => {
+    let maxChildNodes = config.queue.maxChildNodes;
+    try {
+        // environment variables arrive as text
+        config.queue.maxChildNodes = '2000';
+        let result = await new Promise(resolve => runDrop([], 30 * 1024 * 1024, false, resolve));
+        assert.ifError(result.err);
+
+        // a value that is not a number used to remove the limit
+        config.queue.maxChildNodes = 'abc';
+        result = await new Promise(resolve => runDrop([], 30 * 1024 * 1024, false, resolve));
+        assert.equal(result.err && result.err.code, 'EMAXLEN');
+    } finally {
+        config.queue.maxChildNodes = maxChildNodes;
+    }
 });
