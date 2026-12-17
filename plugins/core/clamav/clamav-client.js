@@ -60,9 +60,6 @@ module.exports = (port, host, stream, done) => {
         }
     });
 
-    // also bounds the connect itself, a clamd host that drops packets would otherwise hold the
-    // message for the OS connect timeout
-    socket.setTimeout(10 * 1000);
     socket.connect(port, host, () => {
         socket.setTimeout(10 * 1000);
         let client = new ClamStream();
@@ -125,5 +122,6 @@ module.exports = (port, host, stream, done) => {
         }, 5000);
     });
 
+    // bounds the connect too, so a clamd host that drops packets holds a message at most this long
     socket.setTimeout(30 * 1000);
 };
