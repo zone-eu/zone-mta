@@ -508,3 +508,54 @@ test('SMTP DATA keeps an error that carries its own response code', (_t, finishT
         finishTest();
     });
 });
+
+test('A closing SMTP interface answers new transactions with a temporary 421', async t => {
+    let originalHandler = plugins.handler;
+    plugins.handler = {
+        runHooks(name, args, callback) {
+            setImmediate(callback);
+        }
+    };
+    t.after(() => {
+        plugins.handler = originalHandler;
+    });
+
+    let smtpInterface = new SMTPInterface(
+        'feeder',
+        { name: 'feeder', hostname: 'localhost', logger: false, authentication: false, starttls: false, secure: false, maxSize: 1024 },
+        false
+    );
+    await new Promise((resolve, reject) => smtpInterface.setup(err => (err ? reject(err) : resolve())));
+    await new Promise(resolve => smtpInterface.server.listen(0, '127.0.0.1', resolve));
+    let socket = net.connect(smtpInterface.server.server.address().port, '127.0.0.1');
+    t.after(() => {
+        socket.destroy();
+        smtpInterface.server.close();
+    });
+
+    let received = '';
+    socket.on('data', chunk => {
+        received += chunk;
+    });
+    socket.on('error', () => false);
+    let timeout;
+    let deadline = new Promise((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('No reply: ' + received.trim().split('\r\n').slice(-1)[0])), 5000);
+    });
+    t.after(() => clearTimeout(timeout));
+    let waitFor = pattern =>
+        Promise.race([
+            new Promise(resolve => {
+                let check = () => (pattern.test(received) ? resolve() : socket.once('data', () => setImmediate(check)));
+                check();
+            }),
+            deadline
+        ]);
+
+    await waitFor(/^220 /);
+    socket.write('EHLO client.example.com\r\n');
+    await waitFor(/\r\n250 /);
+    smtpInterface.closing = true;
+    socket.write('MAIL FROM:<sender@example.com>\r\n');
+    await waitFor(/\r\n421 Server shutdown in progress/);
+});
