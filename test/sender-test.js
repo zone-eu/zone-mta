@@ -317,7 +317,7 @@ function createDelivery(addresses) {
             from: 'sender@example.com',
             recipient: 'rcpt@example.net',
             domain: 'example.net',
-            headers: { getFirst: () => '' }
+            headers: { getFirst: () => '', getList: () => [] }
         },
         addresses
     );

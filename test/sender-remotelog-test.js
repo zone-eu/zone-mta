@@ -25,7 +25,7 @@ function createDelivery() {
         from: 'sender@example.com',
         recipient: 'rcpt@example.net',
         domain: 'example.net',
-        headers: { getFirst: () => '' }
+        headers: { getFirst: () => '', getList: () => [] }
     };
 }
 
