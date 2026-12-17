@@ -64,6 +64,16 @@ class RspamdClient extends Transform {
         });
     }
 
+    // ends the request without a verdict, for a message that is not going to be accepted anyway
+    cancel() {
+        if (this.req.finished) {
+            return;
+        }
+        this.req.finished = true;
+        this.body.destroy();
+        this.req.destroy();
+    }
+
     _transform(chunk, encoding, callback) {
         if (!chunk || !chunk.length) {
             return callback();
