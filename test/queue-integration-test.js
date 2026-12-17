@@ -28,7 +28,16 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     const databaseName = 'zone_mta_test_' + suffix;
     const domain = suffix + '.test';
     const dnsKey = 'resolve_' + domain + '_MX';
-    const options = { collection: 'deliveries', gfs: config.queue.gfs, instanceId: 'queue-test', maxQueueTime: 60000, emptyZoneCacheTtl: 7000 };
+    const chunkSize = 64 * 1024;
+    config.queue.gfsChunkSizeBytes = chunkSize;
+    const options = {
+        collection: 'deliveries',
+        gfs: config.queue.gfs,
+        gfsChunkSizeBytes: chunkSize,
+        instanceId: 'queue-test',
+        maxQueueTime: 60000,
+        emptyZoneCacheTtl: 7000
+    };
     const queue = new MailQueue(options);
 
     Object.assign(config.dbs, {
@@ -109,6 +118,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         const file = await queue.mongodb.collection(options.gfs + '.files').findOne({ filename: 'message ' + id });
         assert.equal(file.contentType, 'message/rfc822');
         assert.equal(file.metadata.contentType, 'message/rfc822');
+        assert.equal(file.chunkSize, chunkSize);
         assert.deepEqual(await buffer(queue.retrieve(id)), message);
 
         const zone = 'default';
@@ -149,6 +159,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
 
     await t.test('Garbage collection deletes the contents of an expired delivery', async () => {
         await invoke(queue, 'store', 'expired', Readable.from([Buffer.from('expired message')]));
+        assert.equal((await queue.mongodb.collection(options.gfs + '.files').findOne({ filename: 'message expired' })).chunkSize, chunkSize);
         await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'expired', seq: '001', locked: false });
         await queue.clearGarbage();
         assert.equal(await invoke(queue, 'getDelivery', 'expired', '001'), false);
