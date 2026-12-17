@@ -914,7 +914,7 @@ The claim index `search_next` has been replaced by `search_next_v2`, which puts 
 mongosh "mongodb://127.0.0.1:27017/zone-mta" --eval 'db.getCollection("zone-queue").dropIndex("search_next")'
 ```
 
-Until then both indexes are kept up to date on every write.
+Until then both indexes are kept up to date on every write to the queue, its busiest collection, so drop the old one as soon as the rollout is done.
 
 ## License
 
