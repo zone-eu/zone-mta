@@ -37,10 +37,15 @@ function createApp() {
         addHook(name, handler) {
             hooks.set(name, handler);
         },
+        dsnRecords: [],
         getQueue() {
+            const app = this;
             return {
                 generateId(callback) {
                     callback(null, 'test-bounce-id');
+                },
+                async markBounceQueued(id, seq, dsnId) {
+                    app.dsnRecords.push([id, seq, dsnId]);
                 }
             };
         },
@@ -346,4 +351,42 @@ test('Email bounce reports a bounce that could not be queued', (_t, finishTest) 
         assert.equal(err && err.message, 'Queue unavailable');
         finishTest();
     });
+});
+
+test('Email bounce records the queued DSN on the delivery before passing on', async () => {
+    const app = createApp();
+    emailBounce.init(app, () => {});
+
+    const bounce = {
+        id: 'message-id',
+        zone: 'default',
+        from: 'sender@example.com',
+        to: [{ address: 'failed@example.com' }],
+        seq: '001',
+        headers: createHeaders(),
+        arrivalDate: new Date('2026-03-25T10:00:00Z').toISOString(),
+        response: '550 5.1.1 No such user'
+    };
+    const maildrop = {
+        add(envelope, stream, callback) {
+            stream.resume();
+            callback();
+        }
+    };
+    const queueBounce = () => new Promise(resolve => app.hooks.get('queue:bounce')(bounce, maildrop, resolve));
+
+    assert.ifError(await queueBounce());
+    assert.deepEqual(app.dsnRecords, [['message-id', '001', 'test-bounce-id']]);
+
+    // the DSN is out, a failure to record it must not fail the bounce
+    const errors = [];
+    app.logger.error = (...args) => errors.push(args);
+    app.getQueue = () => ({
+        generateId: callback => callback(null, 'second-id'),
+        markBounceQueued: async () => {
+            throw new Error('MongoDB unavailable');
+        }
+    });
+    assert.ifError(await queueBounce());
+    assert.equal(errors.length, 1);
 });

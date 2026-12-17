@@ -136,6 +136,31 @@ test('A fetched delivery with a pending bounce is bounced and removed, not deliv
     assert.equal(sender.commands[1].response, '550 5.1.1 User unknown');
 });
 
+test('A fetched delivery whose DSN was already queued is removed without running the bounce hooks again', async () => {
+    let fetched = false;
+    let sender = makeSender({
+        GET: (command, callback) => {
+            if (fetched) {
+                return callback(null, false);
+            }
+            fetched = true;
+            callback(null, makeDelivery({ headers: [], _bounce: { category: 'recipient', response: '550 5.1.1 User unknown', dsn: 'dsn-id' } }));
+        },
+        RELEASE: (command, callback) => {
+            sender.close();
+            callback(null, true);
+        }
+    });
+    let closed = new Promise(resolve => sender.once('closed', resolve));
+    sender.sendNext();
+    await closed;
+
+    assert.deepEqual(
+        sender.commands.map(command => command.cmd || command),
+        ['GET', 'RELEASE']
+    );
+});
+
 test('A deferred delivery waits as long as the retry schedule of the delivery, then its zone, then the queue says', async () => {
     const err = { responseCode: 451, response: '451 4.7.1 Try again later' };
     const deferTtl = async (zoneDeferTimes, delivery) => {
