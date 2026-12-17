@@ -15,6 +15,9 @@ module.exports.init = function(app, done) {
 
         clamavClient(app.config.port, app.config.host, clamStream, (err, response) => {
             if (err) {
+                if (err.code === 'ECANCELED') {
+                    return;
+                }
                 app.logger.error('Clamav', '%s RESULTS error="%s"', err.message);
                 return;
             }
@@ -32,6 +35,8 @@ module.exports.init = function(app, done) {
         clamStream.once('error', err => {
             source.emit('error', err);
         });
+
+        source.once('error', () => clamStream.destroy());
 
         destination.once('error', err => {
             source.emit('error', err);
