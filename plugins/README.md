@@ -149,6 +149,8 @@ To use these hooks you need to set `enabled` to `'sender'` or `['sender',...]`
 
 If you throw an error with the smtp hook then the error message is returned to the client as the SMTP response. To set a specific return code to be returned, use `responseCode` property. Hook is processed until first error occurs.
 
+The exception is an error raised while a message is received over SMTP (the `smtp:data` hook and the `message:*` hooks that process the message). Such an error without a `responseCode` is treated as an internal failure, because its text can carry internal details such as database hosts: it is logged and the client gets a generic `451 Failed to queue message, please try again later`. To send your own message to the client, set `responseCode`, for example `err.responseCode = 450` for a quota that is used up.
+
 ```javascript
 app.addHook('smtp:auth', async (auth, session) => {
     let err = new Error('Invalid password');
