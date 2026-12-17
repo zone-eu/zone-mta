@@ -333,7 +333,7 @@ function connectError(temporary) {
 test('Failed connections log the zone address when IPv6 is ignored', async () => {
     const entries = [];
     const sender = createLoggingSender(entries);
-    const delivery = () => createDelivery({ zoneAddress: { address: '198.51.100.7', name: 'mta.example.com' } });
+    const delivery = () => createDelivery({ zoneAddress: { address: '198.51.100.7', name: 'mta.example.com' }, connectAttempted: true });
 
     await new Promise(resolve => sender.handleResponseError(delivery(), false, connectError(true), resolve));
     await new Promise(resolve => sender.handleResponseError(delivery(), false, connectError(false), resolve));
@@ -501,4 +501,38 @@ test('A refusal about the sending address still wins over a temporary one', asyn
     let { err } = await connectRouted(sender, routedMxList(2));
     assert.match(err.response, /spamhaus/);
     assert.equal(err.category, undefined);
+});
+
+test('Failed deliveries that never tried to connect log no source address', async () => {
+    const entries = [];
+    const sender = createLoggingSender(entries);
+    // a cached failure of the domain, a DNS error or a plugin rejection
+    const delivery = createDelivery({ zoneAddress: { address: '198.51.100.7', name: 'mta.example.com' } });
+
+    await new Promise(resolve => sender.handleResponseError(delivery, false, connectError(true), resolve));
+
+    assert.equal(entries[0].action, 'DEFERRED');
+    assert.ok(!entries[0].data.ip);
+});
+
+test('Only the delivery that connected is marked as having tried, not one served from the failure cache', async t => {
+    let server = greet('421 4.3.2 Service not available, try again later');
+    await routeConnections(t, { '192.0.2.1': server });
+    let sender = createSender(null);
+
+    let first = await connectRouted(sender, routedMxList(1));
+    let second = await connectRouted(sender, routedMxList(1));
+    assert.equal(server.connections, 1);
+    assert.equal(second.err.message, first.err.message);
+    assert.equal(first.delivery.connectAttempted, true);
+    assert.ok(!second.delivery.connectAttempted);
+});
+
+test('A delivery a sender:connect hook rejects is not marked as having tried', async t => {
+    await routeConnections(t, {});
+    let sender = createSender(null);
+
+    let { err, delivery } = await connectRouted(sender, routedMxList(1));
+    assert.match(err.message, /No route/);
+    assert.ok(!delivery.connectAttempted);
 });
