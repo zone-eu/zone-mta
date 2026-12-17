@@ -136,7 +136,10 @@ test('upload marks before the first chunk and hands the upload id back', (_t, fi
 
         // And it stays until the message is queued, which only the caller can tell it.
         assert.equal(order.indexOf('deleteOne mail.pending'), -1);
-        assert.deepEqual(state.pending.map(row => row._id), ['files-1']);
+        assert.deepEqual(
+            state.pending.map(row => row._id),
+            ['files-1']
+        );
         assert.equal(filesId, 'files-1');
         finishTest();
     });
