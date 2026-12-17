@@ -107,6 +107,10 @@ module.exports = {
         // cannot be queued this long after the delivery failed, it is removed without a bounce
         bounceRetryTime: 24 * 3600 * 1000,
 
+        // send a bounce for a delivery the garbage collector removes after maxQueueTime. Set to
+        // false to remove expired deliveries without one, as older versions did
+        bounceExpired: true,
+
         // log every poll query from queue
         logQueuePolling: false
     },
