@@ -76,7 +76,8 @@ module.exports = {
         retryFromAnyInstance: false,
         // attempts a delivery gets on one instance before it is released to any instance, as
         // greylisting expects retries from the same address; a greylisting response never
-        // releases it. An instance that takes back a delivery it released tries another address
+        // releases it. An instance that takes back a delivery it released tries another address.
+        // A whole number of at least 1, anything else is replaced by 3
         retryFromAnyInstanceAfter: 3,
 
         // one entry per retry of a deferred delivery: how long to wait before it, in milliseconds.
