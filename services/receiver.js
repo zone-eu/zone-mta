@@ -212,7 +212,7 @@ queueClient.connect(err => {
         plugins.handler.queue = queue;
         plugins.handler.readiness = (name, ready, reason) => sendCommand({ cmd: 'READY', name, ready, reason }, () => false);
 
-        plugins.handler.load(() => {
+        plugins.load(() => {
             sendCommand({ cmd: 'READY', name: 'plugins', ready: true }, () => false);
             log.info('SMTP/' + currentInterface + '/' + process.pid, '%s plugins loaded', plugins.handler.loaded.length);
 

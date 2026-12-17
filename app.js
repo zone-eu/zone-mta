@@ -204,7 +204,7 @@ startSMTPInterfaces(err => {
                 sendingZone.init(queue, () => {
                     plugins.handler.queue = queue;
                     plugins.handler.apiServer = apiServer;
-                    plugins.handler.load(() => {
+                    plugins.load(() => {
                         readiness.set('main', 'plugins', true);
                         log.verbose('Plugins', 'Plugins loaded');
                     });
