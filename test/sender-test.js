@@ -373,9 +373,13 @@ function routedMxList(count) {
 
 async function routeConnections(t, routes) {
     let ports = new Map();
+    let listening = new Map();
     for (let [host, server] of Object.entries(routes)) {
-        ports.set(host, await listen(server));
-        t.after(() => server.close());
+        if (!listening.has(server)) {
+            listening.set(server, await listen(server));
+            t.after(() => server.close());
+        }
+        ports.set(host, listening.get(server));
     }
     let runHooks = plugins.handler.runHooks;
     plugins.handler.runHooks = (name, args, done) => {
@@ -449,4 +453,15 @@ test('A STARTTLS failure on one MX does not downgrade the next MX to plaintext',
     assert.equal(first.connections, 3);
     assert.equal(host, '192.0.2.2');
     assert.equal(secure, true);
+});
+
+test('Try at most 20 MX addresses in one delivery attempt', async t => {
+    let server = greet('421 4.3.2 Service not available, try again later');
+    await routeConnections(t, Object.fromEntries(routedMxList(30).map(mx => [mx.A[0], server])));
+    let sender = createSender(null);
+
+    let { err } = await connectRouted(sender, routedMxList(30));
+    assert.equal(server.connections, 20);
+    assert.equal(err.responseCode, 421);
+    assert.equal(err.temporary, true);
 });
