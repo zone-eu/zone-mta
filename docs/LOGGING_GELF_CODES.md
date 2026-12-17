@@ -60,4 +60,4 @@ All GELF short messages are prefixed with `<COMPONENT> [<CODE>]`, where
 | SMTP_SOCKET_ERROR | SMTP socket error. |
 | SMTP_START_FAILED | Could not start SMTP interface (master). |
 | SMTP_TLS_SETUP_FAILED | Failed to set up TLS. |
-| UNCAUGHT_EXCEPTION | Uncaught exception in master process. |
+| UNCAUGHT_EXCEPTION | Uncaught exception in the master or a child process, which then exits. |

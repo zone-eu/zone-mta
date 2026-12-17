@@ -10,6 +10,7 @@ const log = require('npmlog');
 const bounces = require('../lib/bounces');
 const { gelfCode, emitGelf } = require('../lib/log-gelf');
 const { drainSenders } = require('../lib/child-shutdown');
+const { exitAfterFlush, timeouts } = require('../lib/process-exit');
 require('../lib/log-setup')(config);
 
 // initialize plugin system
@@ -57,10 +58,23 @@ if (!zone) {
         full_message: 'Unknown sending zone',
         _error: 'Unknown sending zone'
     });
-    return process.exit(5);
+    return exitAfterFlush(5);
 }
 
 let logName = 'Sender/' + zone.name + '/' + process.pid;
+
+process.on('uncaughtException', err => {
+    log.error(logName, 'Uncaught exception, exiting. %s', err && err.stack ? err.stack : err);
+    emitGelf({
+        short_message: `${gelfCode('UNCAUGHT_EXCEPTION')} Uncaught exception`,
+        full_message: err && err.stack ? err.stack : undefined,
+        _logger: logName,
+        _zone: zone.name,
+        _pid: process.pid,
+        _error: err && err.message
+    });
+    exitAfterFlush(1);
+});
 log.level = 'logLevel' in zone ? zone.logLevel : config.log.level;
 log.info(logName, '[%s] Starting sending for %s', clientId, zone.name);
 
@@ -87,11 +101,16 @@ process.on('message', m => {
 
     if (senders.size) {
         log.info(logName, 'Received shutdown from master, draining %s sender(s)', senders.size);
+        // leave exitFlushTimeout for the exit flush before the master force closes
+        setTimeout(() => {
+            log.info(logName, 'Shutdown timeout, exiting with senders still busy');
+            exitAfterFlush(0);
+        }, timeouts.drainTimeout).unref();
     }
 
     drainSenders(senders, closeSender, () => {
         log.info(logName, 'Graceful shutdown, draining complete, exiting');
-        process.exit(0);
+        exitAfterFlush(0);
     });
 });
 
@@ -127,7 +146,7 @@ queueClient.connect(err => {
             _queue_port: config.queueServer && config.queueServer.port,
             _error: err.message
         });
-        process.exit(1);
+        return exitAfterFlush(1);
     }
 
     queueClient.on('close', () => {
@@ -141,14 +160,14 @@ queueClient.connect(err => {
                 full_message: 'Queue server connection closed unexpectedly',
                 _error: 'Queue server connection closed unexpectedly'
             });
-            process.exit(1);
+            return exitAfterFlush(1);
         }
 
         // Shutting down already. The master only closes the queue server once this process
         // has exited, so it gave up waiting and force closed. Nothing can be reported back to
         // the queue any more, exit instead of lingering on as an orphan.
         log.info(logName, 'Connection to Queue server closed, exiting');
-        process.exit(0);
+        exitAfterFlush(0);
     });
 
     queueClient.on('error', err => {
@@ -162,7 +181,7 @@ queueClient.connect(err => {
                 _pid: process.pid,
                 _error: err.message
             });
-            process.exit(1);
+            return exitAfterFlush(1);
         }
     });
 
@@ -195,7 +214,7 @@ queueClient.connect(err => {
                 _pid: process.pid,
                 _error: err.message
             });
-            return process.exit(1);
+            return exitAfterFlush(1);
         }
 
         plugins.handler.queue = queue;
