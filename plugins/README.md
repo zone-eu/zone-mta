@@ -105,6 +105,7 @@ app.addHook('smtp:auth', async (a, b, next) => {
 The following hooks may be called in any context
 
 -   **'log:entry'** with arguments `entry`, called when something happens with a message. See `entry.action` for exact cause of the log event
+-   **'process:exit'** with arguments `code`, called before the process exits. Send what your plugin still holds, such as buffered log events, and call `next()` once it is sent. The hooks of all plugins run at the same time. The process exits `exitFlushTimeout` (5 seconds by default, at most a third of `shutdownTimeout`) after the exit starts, whatever the hooks do
 
 **'main' context**
 
