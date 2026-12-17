@@ -4,7 +4,7 @@ const PassThrough = require('stream').PassThrough;
 const clamavClient = require('./clamav-client');
 
 module.exports.title = 'ClamAV Virus Check';
-module.exports.init = function(app, done) {
+module.exports.init = function (app, done) {
     app.addAnalyzerHook((envelope, source, destination) => {
         let interfaces = Array.isArray(app.config.interfaces) ? app.config.interfaces : [].concat(app.config.interfaces || []);
         if (!interfaces.includes(envelope.interface) && !interfaces.includes('*')) {
@@ -13,13 +13,29 @@ module.exports.init = function(app, done) {
 
         let clamStream = new PassThrough();
 
+        // The message goes on to the store only once clamd has answered, so message:queue always
+        // sees the verdict. Ending it at the end of the data let a slow answer arrive after the
+        // message had been queued unscanned.
+        let scanned = false;
+        let sourceEnded = false;
+        let destinationEnded = false;
+        let endDestination = () => {
+            if (scanned && sourceEnded && !destinationEnded) {
+                destinationEnded = true;
+                destination.end();
+            }
+        };
+
         clamavClient(app.config.port, app.config.host, clamStream, (err, response) => {
-            if (err) {
-                if (err.code === 'ECANCELED') {
-                    return;
-                }
-                app.logger.error('Clamav', '%s RESULTS error="%s"', err.message);
+            if (err && err.code === 'ECANCELED') {
+                // the message failed, it does not go on to the store
                 return;
+            }
+            scanned = true;
+            if (err) {
+                app.logger.error('Clamav', '%s RESULTS error="%s"', envelope.id, err.message);
+                envelope.virusScanError = err.message;
+                return endDestination();
             }
             if (response) {
                 envelope.virus = response;
@@ -30,6 +46,7 @@ module.exports.init = function(app, done) {
                     response: response.response
                 });
             }
+            endDestination();
         });
 
         clamStream.once('error', err => {
@@ -49,6 +66,8 @@ module.exports.init = function(app, done) {
             if (chunk === null) {
                 if (finished) {
                     clamStream.end();
+                    sourceEnded = true;
+                    endDestination();
                 }
                 reading = false;
                 return;
@@ -94,13 +113,25 @@ module.exports.init = function(app, done) {
                 return;
             }
             clamStream.end();
-            destination.end();
+            sourceEnded = true;
+            endDestination();
         });
     });
 
     app.addHook('message:queue', (envelope, messageInfo, next) => {
         let interfaces = Array.isArray(app.config.interfaces) ? app.config.interfaces : [].concat(app.config.interfaces || []);
-        if ((!interfaces.includes(envelope.interface) && !interfaces.includes('*')) || !envelope.virus) {
+        if (!interfaces.includes(envelope.interface) && !interfaces.includes('*')) {
+            return next();
+        }
+
+        if (envelope.virusScanError && app.config.deferOnError) {
+            // the message was not scanned, so it is refused for now instead of accepted unscanned
+            let err = new Error('Virus scan failed, please try again later');
+            err.responseCode = 451;
+            return next(err);
+        }
+
+        if (!envelope.virus) {
             return next();
         }
 
