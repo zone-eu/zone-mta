@@ -39,6 +39,7 @@ const fs = require('fs');
 const log = require('npmlog');
 require('./lib/log-setup')(config);
 const { gelfCode } = require('./lib/log-gelf');
+const { exitAfterFlush, timeouts } = require('./lib/process-exit');
 log.level = config.log.level;
 
 // do not pass node args to children (--inspect, --max-old-space-size etc.)
@@ -52,6 +53,7 @@ const QueueServer = require('./lib/queue-server');
 const MailQueue = require('./lib/mail-queue');
 const sendingZone = require('./lib/sending-zone');
 const plugins = require('./lib/plugins');
+const readiness = require('./lib/readiness');
 const packageData = require('./package.json');
 
 process.title = config.ident + ': master process';
@@ -71,6 +73,8 @@ config.on('reload', () => {
 });
 
 plugins.init('main');
+plugins.handler.readiness = (name, ready, reason) => readiness.set('main', name, ready, reason);
+readiness.set('main', 'plugins', false, 'loading');
 
 let startSMTPInterfaces = done => {
     let keys = Object.keys(config.smtpInterfaces || {}).filter(key => config.smtpInterfaces[key].enabled);
@@ -107,7 +111,7 @@ let startSMTPInterfaces = done => {
 // Starts the queueing MTA
 startSMTPInterfaces(err => {
     if (err) {
-        return process.exit(1);
+        return exitAfterFlush(1);
     }
     queueServer.start(err => {
         if (err) {
@@ -121,7 +125,7 @@ startSMTPInterfaces(err => {
                 _host: config.queueServer && (config.queueServer.host || config.queueServer.hostname)
             });
             log.error('QS', err);
-            return process.exit(2);
+            return exitAfterFlush(2);
         }
         log.info('QS', 'Queue server started');
 
@@ -138,7 +142,7 @@ startSMTPInterfaces(err => {
                     _host: config.api && (config.api.host || config.api.hostname)
                 });
                 log.error('API', err);
-                return process.exit(2);
+                return exitAfterFlush(2);
             }
             log.info('API', 'API server started listening on port %s', config.api.port);
 
@@ -156,7 +160,7 @@ startSMTPInterfaces(err => {
                         _logger: 'Service',
                         _group: config.group
                     });
-                    return process.exit(1);
+                    return exitAfterFlush(1);
                 }
             }
             if (config.user) {
@@ -172,7 +176,7 @@ startSMTPInterfaces(err => {
                         _logger: 'Service',
                         _user: config.user
                     });
-                    return process.exit(1);
+                    return exitAfterFlush(1);
                 }
             }
 
@@ -186,7 +190,7 @@ startSMTPInterfaces(err => {
                         _logger: 'Queue'
                     });
                     log.error('Queue', err);
-                    return process.exit(3);
+                    return exitAfterFlush(3);
                 }
                 log.info('Queue', 'Sending queue initialized');
 
@@ -200,7 +204,8 @@ startSMTPInterfaces(err => {
                 sendingZone.init(queue, () => {
                     plugins.handler.queue = queue;
                     plugins.handler.apiServer = apiServer;
-                    plugins.handler.load(() => {
+                    plugins.load(() => {
+                        readiness.set('main', 'plugins', true);
                         log.verbose('Plugins', 'Plugins loaded');
                     });
                 });
@@ -227,7 +232,7 @@ let stop = code => {
     let closed = 0;
     let checkClosed = () => {
         if (++closed === 2 + smtpInterfaces.length) {
-            const exit = () => process.exit(code);
+            const exit = () => exitAfterFlush(code);
             queue.stop().then(exit, exit);
         }
     };
@@ -272,7 +277,7 @@ let stop = code => {
 
     // If we were not able to stop other stuff in time, force close. This is the ceiling for
     // the entire shutdown, including waiting for the sender and receiver children to drain.
-    let forceExitTimer = setTimeout(() => forceStop(code), config.shutdownTimeout || 10 * 1000);
+    let forceExitTimer = setTimeout(() => forceStop(code), timeouts.shutdownTimeout);
     forceExitTimer.unref();
 };
 

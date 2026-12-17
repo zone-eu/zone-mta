@@ -43,6 +43,8 @@ module.exports.init = function (app, done) {
             source.emit('error', err);
         });
 
+        source.once('error', () => rspamdStream.cancel());
+
         let finished = false;
         let reading = false;
         let readNext = () => {
