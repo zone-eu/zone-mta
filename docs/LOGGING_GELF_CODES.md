@@ -44,6 +44,7 @@ All GELF short messages are prefixed with `<COMPONENT> [<CODE>]`, where
 | QUEUE_STORE_FAILED | Failed to store message stream or queued message. |
 | REDIS_CONNECTION_ERROR | Redis connection error. |
 | SENDER_DELIVERED_HOOK_FAILED | sender:delivered hook failed. |
+| SENDER_ERROR | Sender error, exiting to be respawned. |
 | SENDER_EXITED | Sender process exited unexpectedly. |
 | SENDER_START_TIMEOUT | Sender process startup timeout. |
 | SENDER_UNKNOWN_ZONE | Unknown sending zone. |
