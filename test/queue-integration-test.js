@@ -434,10 +434,17 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await deliveries.deleteMany({ id: /^zones/ });
     });
 
-    await t.test('Garbage collection keeps an expired delivery whose bounce could not be queued', async () => {
+    await t.test('Garbage collection keeps an expired delivery whose bounce could not be queued for any instance to retry', async () => {
         await invoke(queue, 'store', 'unbounced', Readable.from([Buffer.from('expired message')]));
         await invoke(queue, 'setMeta', 'unbounced', { from: 'sender@example.com', headers: [] });
-        await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'unbounced', seq: '001', recipient: 'rcpt@example.net', locked: false });
+        await deliveries.insertOne({
+            _id: ObjectId.createFromTime(1),
+            id: 'unbounced',
+            seq: '001',
+            recipient: 'rcpt@example.net',
+            locked: false,
+            assigned: 'other-instance'
+        });
 
         let runHooks = plugins.handler.runHooks;
         plugins.handler.runHooks = (name, args, callback) => setImmediate(() => callback(name === 'queue:bounce' ? new Error('Queue unavailable') : null));
@@ -447,11 +454,22 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
             plugins.handler.runHooks = runHooks;
         }
 
+        // unlocked and handed back, so the GC of any instance can retry the bounce
         let delivery = await invoke(queue, 'getDelivery', 'unbounced', '001');
-        assert.equal(delivery.locked, true);
-        assert.equal(delivery.assigned, options.instanceId);
+        assert.equal(delivery.locked, false);
+        assert.equal(delivery.assigned, 'other-instance');
         assert.equal(delivery._bounce.category, 'expired');
-        await invoke(queue, 'removeMessage', 'unbounced');
+
+        // the GridStore pass of a delivery from 1970 removed the message, store it again
+        await invoke(queue, 'store', 'unbounced', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'unbounced', { from: 'sender@example.com', headers: [] });
+        const other = new MailQueue({ ...options, instanceId: 'other-gc' });
+        other.mongodb = queue.mongodb;
+        other.gridstore = queue.gridstore;
+        let bouncedBefore = bounced.length;
+        await other.clearGarbage();
+        assert.equal(await invoke(queue, 'getDelivery', 'unbounced', '001'), false);
+        assert.equal(bounced.length, bouncedBefore + 1);
     });
 
     await t.test('Reports how long due deliveries wait to be picked up', async () => {
