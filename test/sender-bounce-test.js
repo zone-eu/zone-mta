@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const EventEmitter = require('events');
 const Headers = require('@zone-eu/mailsplit').Headers;
+const config = require('@zone-eu/wild-config');
 const Sender = require('../lib/sender');
 const plugins = require('../lib/plugins');
 
@@ -133,4 +134,26 @@ test('A fetched delivery with a pending bounce is bounced and removed, not deliv
     assert.equal(sender.commands[1].marked, true);
     assert.equal(sender.commands[1].category, 'recipient');
     assert.equal(sender.commands[1].response, '550 5.1.1 User unknown');
+});
+
+test('A deferred delivery waits as long as the retry schedule of the delivery, then its zone, then the queue says', async () => {
+    const err = { responseCode: 451, response: '451 4.7.1 Try again later' };
+    const deferTtl = async (zoneDeferTimes, delivery) => {
+        let sender = makeSender({});
+        sender.zone.deferTimes = zoneDeferTimes;
+        assert.deepEqual(await failDelivery(sender, delivery, err), ['DEFER']);
+        return sender.commands[0].ttl;
+    };
+
+    assert.equal(await deferTtl(false, makeDelivery()), config.queue.deferTimes[0]);
+    assert.equal(await deferTtl([1000], makeDelivery()), 1000);
+    assert.equal(await deferTtl([1000], makeDelivery({ deferTimes: [2000] })), 2000);
+});
+
+test('A delivery that runs out of its zone retry schedule is bounced and removed', async () => {
+    let sender = makeSender({});
+    sender.zone.deferTimes = [1000];
+    let commands = await failDelivery(sender, makeDelivery({ _deferred: { count: 1 } }), { responseCode: 451, response: '451 4.7.1 Try again later' });
+
+    assert.deepEqual(commands, ['BOUNCE', 'RELEASE']);
 });

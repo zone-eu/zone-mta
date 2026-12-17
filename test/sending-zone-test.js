@@ -7,6 +7,7 @@ const child_process = require('node:child_process');
 const config = require('@zone-eu/wild-config');
 const Headers = require('@zone-eu/mailsplit').Headers;
 const { SendingZone, findByHeaders } = require('../lib/sending-zone');
+const log = require('npmlog');
 
 test('#speedometer spaces sequential deliveries evenly', () => {
     let zone = new SendingZone('test', { throttling: '10 messages/second' }, false);
@@ -113,4 +114,27 @@ test('#findByHeaders matches routingHeaders without init()', () => {
     } finally {
         config.zones = zones;
     }
+});
+
+test('A zone warns when its maxQueueTime ends before its retry schedule does', () => {
+    let warnings = [];
+    let originalWarn = log.warn;
+    log.warn = (...args) => warnings.push(args);
+    try {
+        let deferTimes = [5 * 60 * 1000];
+        [
+            ['short', { maxQueueTime: 60 * 1000, deferTimes }, {}],
+            ['long', { maxQueueTime: 60 * 60 * 1000, deferTimes }, {}],
+            ['disabled', { maxQueueTime: 0, deferTimes }, {}],
+            // a child process has no queue and leaves the warning to the master
+            ['child', { maxQueueTime: 60 * 1000, deferTimes }, false]
+        ].forEach(([name, zone, queue]) => new SendingZone(name, zone, false, queue));
+    } finally {
+        log.warn = originalWarn;
+    }
+
+    assert.deepEqual(
+        warnings.map(args => args[2]),
+        ['short']
+    );
 });

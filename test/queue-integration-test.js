@@ -18,6 +18,7 @@ const MailQueue = require('../lib/mail-queue');
 const RemoteQueue = require('../lib/remote-queue');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
+const sendingZone = require('../lib/sending-zone');
 
 const hasTestServices = process.env.APPCONF_dbs_mongo && process.env.APPCONF_dbs_redis;
 const invoke = (obj, method, ...args) => promisify(obj[method]).call(obj, ...args);
@@ -238,6 +239,34 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getDelivery', 'nullsender', '001'), false);
         assert.equal(await invoke(queue, 'getMeta', 'nullsender'), false);
         assert.equal(bounced.length, bouncedBefore);
+    });
+
+    await t.test('Garbage collection expires each zone by its own maxQueueTime', async () => {
+        sendingZone.sendingZonelist.set('short', { maxQueueTime: 1000 });
+        sendingZone.sendingZonelist.set('kept', { maxQueueTime: 0 });
+        sendingZone.sendingZonelist.set('global', { maxQueueTime: false });
+        // distinct ids created at a given second
+        const at = seconds => ObjectId.createFromHexString(seconds.toString(16).padStart(8, '0') + randomUUID().replace(/-/g, '').slice(0, 16));
+        const recent = () => at(Math.round(Date.now() / 1000) - 10);
+        const old = () => at(1);
+        const rows = [
+            ['short', recent],
+            ['kept', old],
+            ['global', recent],
+            ['global', old],
+            // a zone that is no longer configured falls back to the global maxQueueTime
+            ['removed', old]
+        ];
+        try {
+            await deliveries.insertMany(rows.map(([zone, _id], i) => ({ _id: _id(), id: 'zones' + i, seq: '001', sendingZone: zone, locked: false })));
+            await queue.clearGarbage();
+        } finally {
+            ['short', 'kept', 'global'].forEach(zone => sendingZone.sendingZonelist.delete(zone));
+        }
+
+        const left = (await deliveries.find({ id: /^zones/ }).toArray()).map(row => row.id).sort();
+        assert.deepEqual(left, ['zones1', 'zones2']);
+        await deliveries.deleteMany({ id: /^zones/ });
     });
 
     await t.test('Garbage collection keeps an expired delivery whose bounce could not be queued', async () => {
