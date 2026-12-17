@@ -105,11 +105,14 @@ app.addHook('smtp:auth', async (a, b, next) => {
 The following hooks may be called in any context
 
 -   **'log:entry'** with arguments `entry`, called when something happens with a message. See `entry.action` for exact cause of the log event
--   **'process:exit'** with arguments `code`, called before the process exits. Send what your plugin still holds, such as buffered log events, and call `next()` once it is sent. The hooks of all plugins run at the same time. The process exits `exitFlushTimeout` (5 seconds by default, at most a third of `shutdownTimeout`) after the exit starts, whatever the hooks do
+-   **'process:exit'** with arguments `code`, called before the process exits. Send what your plugin still holds, such as buffered log events, and call `next()` once it is sent. The hooks of all plugins run at the same time. The process exits `exitFlushTimeout` (3 seconds by default, at most a third of `shutdownTimeout`) after the exit starts, whatever the hooks do
 
 **'main' context**
 
 To use these hooks you need to set `enabled` `'main'` or `['main',...]`
+
+-   **'app:ready'** with no arguments, called once in the master process when the queue is initialized, the sending zones and SMTP interfaces are started and the plugins of the master are loaded. Receiver processes load their plugins on their own, so use the `/ready` API endpoint when you need to know that the whole instance takes mail
+-   **'app:shutdown'** with arguments `code`, called in the master process when it starts shutting down (SIGTERM or SIGINT), before it stops accepting connections. Use it for example to take the instance out of a load balancer. The shutdown waits for the hooks for at most `exitFlushTimeout` and then goes on, `shutdownTimeout` counts from there
 
 -   **'api:mail'** with arguments `envelope`, `session`, called when an email is dropped to HTTP
 -   **'queue:bounce'** with arguments `bounce` called when a message bounced and is no longer queued for delivery
