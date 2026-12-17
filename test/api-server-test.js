@@ -153,6 +153,17 @@ test('API auth refuses to start without credentials', async t => {
     assert.ok(err instanceof Error);
 });
 
+test('API auth refuses to start with a setting it does not understand', async t => {
+    const original = Object.assign({}, config.api);
+    t.after(() => Object.assign(config.api, original));
+
+    for (let basicAuth of [true, 'yes', { enabled: 'enable', user: 'admin', pass: 'secret' }]) {
+        Object.assign(config.api, { port: 0, host: '127.0.0.1', basicAuth });
+        let err = await new Promise(resolve => new APIServer().start(resolve));
+        assert.ok(err instanceof Error, JSON.stringify(basicAuth));
+    }
+});
+
 test('API auth fails closed when the password is emptied at runtime, and accepts numeric credentials', async t => {
     let { url } = await startAPI(t, { basicAuth: { enabled: true, user: 'admin', pass: 12345 } });
 
