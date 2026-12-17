@@ -682,6 +682,27 @@ The exposed metrics include a lot of different data but the most important ones 
 -   `type="queued"` – count of deliveries waiting to be delivered on the first occasion
 -   `type="deferred"` – count of deliveries waiting to be delivered on some later time
 
+##### zonemta_pickup_delay_buckets
+
+`zonemta_pickup_delay_buckets` exposes gauges about deliveries that are due but no sender has picked up yet, grouped by how long they have been due. A locked delivery is already being delivered and is not counted. The zone name is exposed in the `zone` label, the wait range in the `bucket` label, from `00_<1s` to `07_>5m`, and the `attempt` label tells the two kinds of delivery apart:
+
+-   `attempt="first"` – deliveries that have never been attempted
+-   `attempt="retry"` – deferred deliveries whose next attempt is due
+
+It is reported only by instances that run with `queueServer.enabled: false`. Such an instance accepts and queues messages while other instances deliver them, and this shows how far behind delivery is. The gauges are updated once a minute.
+
+This makes it a good alert source. First attempts waiting for minutes mean no sender is picking up new mail for that zone, whether the senders are down, too few or stuck. Retries also pile up when many of them for one domain become due at once and the domain connection limit holds them back, so a retry alert is a weaker signal.
+
+Example queries:
+
+`max by (zone) (zonemta_pickup_delay_buckets{attempt="first", bucket="06_2-5m"}) > 0` A warning: new mail in this zone has been due for 2 to 5 minutes without being picked up
+
+`max by (zone) (zonemta_pickup_delay_buckets{attempt="first", bucket="07_>5m"}) > 0` A critical alert: new mail in this zone has been due for more than 5 minutes without being picked up
+
+`max by (zone) (zonemta_pickup_delay_buckets{attempt="retry", bucket="07_>5m"}) > 0` A warning: retries in this zone have been due for more than 5 minutes without being picked up
+
+Every intake instance reads the same queue and reports the same values, so the queries use `max` and not `sum`.
+
 ##### zonemta_blacklisted
 
 `zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos of this instance, so a sum over instances counts every entry once. An entry is kept for `blacklist.ttl`, 1 hour by default.
