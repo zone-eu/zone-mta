@@ -282,6 +282,20 @@ queueServer: {
 ```
 
 Such an instance accepts mail over SMTP and the HTTP API, routes and queues it and runs garbage collection, but spawns no sender processes. Delivery instances keep the default `true` and pick up what the intake instances queue. Intake and delivery then scale on their own, and a slow or blocked delivery side does not cost intake capacity.
+
+#### Retrying deferred deliveries from any instance
+
+A deferred delivery is retried by the instance that deferred it. With `retryFromAnyInstance: true` a delivery that was deferred `retryFromAnyInstanceAfter` times (default 3) on one instance is released to the shared queue, so whichever instance polls first makes the next attempt, from its own IP addresses. A greylisting response never counts towards the release, as greylisting expects the retry from the same address, and an instance that gets back a delivery it released tries another address of its pool first.
+
+```javascript
+queue: {
+    retryFromAnyInstance: true,
+    retryFromAnyInstanceAfter: 3
+}
+```
+
+Both can also be set for a single sending zone, which overrides the `queue` values for that zone. `retryFromAnyInstance` accepts `true`/`false` and their text forms, so it can be set from an environment variable. `retryFromAnyInstanceAfter` must be a whole number of at least 1. Any other value is logged as a warning and replaced by the default: the `queue` value for a zone, 3 for `queue`.
+
 #### Queue without delivering
 
 A zone with `disabled: true` is skipped altogether: nothing is routed to it and nothing is queued for it on that instance. Set `disabledDelivery: true` instead to keep the zone for routing and queuing, and leave its delivery to other instances that share the same MongoDB:

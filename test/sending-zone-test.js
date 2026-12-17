@@ -219,3 +219,33 @@ test('queue.deferTimes and queue.maxQueueTime given as text are parsed, unusable
         ['queue.deferTimes', 'queue.maxQueueTime']
     );
 });
+
+test('retryFromAnyInstance settings are read from text and checked', t => {
+    const warnings = [];
+    t.mock.method(log, 'warn', (...args) => warnings.push(args));
+    const saved = { flag: config.queue.retryFromAnyInstance, after: config.queue.retryFromAnyInstanceAfter };
+    t.after(() => {
+        config.queue.retryFromAnyInstance = saved.flag;
+        config.queue.retryFromAnyInstanceAfter = saved.after;
+    });
+    const settings = zone => {
+        let sendingZone = new SendingZone('anyretry', zone, false);
+        return [sendingZone.retryFromAnyInstance, sendingZone.retryFromAnyInstanceAfter];
+    };
+
+    config.queue.retryFromAnyInstance = 'true';
+    config.queue.retryFromAnyInstanceAfter = '5';
+    assert.deepEqual(settings({}), [true, 5]);
+    assert.deepEqual(settings({ retryFromAnyInstance: 'false', retryFromAnyInstanceAfter: '2' }), [false, 2]);
+    assert.equal(warnings.length, 0);
+
+    // an unusable zone value falls back to the global one, an unusable global value to 3
+    assert.deepEqual(settings({ retryFromAnyInstanceAfter: 0 }), [true, 5]);
+    config.queue.retryFromAnyInstance = 'false';
+    for (const value of [0, -2, 'often', 1.5]) {
+        config.queue.retryFromAnyInstanceAfter = value;
+        assert.deepEqual(settings({ retryFromAnyInstance: 'true' }), [true, 3], `value ${JSON.stringify(value)}`);
+    }
+    assert.equal(warnings.length, 5);
+    assert.match(warnings[0][3], /zones\.anyretry\.retryFromAnyInstanceAfter/);
+});
