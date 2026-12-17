@@ -64,3 +64,25 @@ test('DEFERRED and REJECTED entries log the remote port', async () => {
         ]
     );
 });
+
+function connectError() {
+    const err = new Error('Network error when connecting to MX server mx.example.net[192.0.2.25] for example.net: Connection refused');
+    err.category = 'network';
+    err.temporary = true;
+    return err;
+}
+
+test('Entries of a delivery that could not connect log the port that was tried', async () => {
+    const entries = [];
+    const sender = createSender(entries);
+
+    await new Promise(resolve => sender.handleResponseError(createDelivery(), false, connectError(), resolve));
+    await new Promise(resolve => sender.handleResponseError(Object.assign(createDelivery(), { mxPort: 2525 }), false, connectError(), resolve));
+    sender.zone.port = 587;
+    await new Promise(resolve => sender.handleResponseError(createDelivery(), false, connectError(), resolve));
+
+    assert.deepEqual(
+        entries.map(entry => entry.data.port),
+        [25, 2525, 587]
+    );
+});
