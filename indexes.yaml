@@ -117,3 +117,15 @@ indexes:
     key:
       _bounce.time: 1
     sparse: true # only failed deliveries waiting for their bounce
+
+# only the rows that were deferred at least once, read by the zonemta_deferred_age_buckets gauge
+- collection: false # from variable based on .key
+  key: collection
+  index:
+    name: deferred_age
+    key:
+      sendingZone: 1
+      created: 1
+    partialFilterExpression:
+      _deferred.count:
+        $gte: 1
