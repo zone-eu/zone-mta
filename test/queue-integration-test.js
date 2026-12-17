@@ -157,6 +157,29 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.deepEqual(await suppressionRequest('GET'), { suppressed: [] });
     });
 
+    await t.test('Deliveries locked by a disconnected client are unlocked at once', async () => {
+        const zone = 'default';
+        const id = 'disconnected';
+        await invoke(queue, 'store', id, Readable.from([Buffer.from('From: sender@example.net\r\n\r\nHello')]));
+        await invoke(queue, 'setMeta', id, { from: 'sender@example.net', headers: [] });
+        await invoke(queue, 'push', id, { from: 'sender@example.net', to: ['rcpt@example.com'], headers: [] });
+        queue.cache.remove('empty:' + zone);
+
+        const delivery = await invoke(queue, 'shift', zone, { lockOwner: 'gone' });
+        assert.equal((await deliveries.findOne({ id, seq: delivery.seq })).locked, true);
+        assert.equal(await invoke(queue, 'shift', zone, { lockOwner: 'other' }), false);
+
+        assert.equal(await invoke(queue, 'releaseLockOwner', 'gone'), 1);
+        assert.equal((await deliveries.findOne({ id, seq: delivery.seq })).locked, false);
+        assert.equal(await invoke(queue, 'releaseLockOwner', 'gone'), 0);
+
+        queue.cache.remove('empty:' + zone);
+        const retry = await invoke(queue, 'shift', zone, { lockOwner: 'other' });
+        assert.equal(retry.seq, delivery.seq);
+        await invoke(queue, 'releaseDelivery', retry);
+        assert.equal(await invoke(queue, 'getMeta', id), false);
+    });
+
     await t.test('Garbage collection deletes the contents of an expired delivery', async () => {
         await invoke(queue, 'store', 'expired', Readable.from([Buffer.from('expired message')]));
         assert.equal((await queue.mongodb.collection(options.gfs + '.files').findOne({ filename: 'message expired' })).chunkSize, chunkSize);
@@ -314,5 +337,20 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await sender.mtaStsHandler.cache.set(domain, policy);
         assert.deepEqual(await sender.mtaStsHandler.cache.get(domain), policy);
         assert.ok((await db.redis.ttl('sts:' + domain)) > 0);
+    });
+
+    await t.test('Stopping the queue waits for a disconnected client to be unlocked', async () => {
+        const zone = 'default';
+        const id = 'stopping';
+        await invoke(queue, 'store', id, Readable.from([Buffer.from('From: sender@example.net\r\n\r\nHello')]));
+        await invoke(queue, 'setMeta', id, { from: 'sender@example.net', headers: [] });
+        await invoke(queue, 'push', id, { from: 'sender@example.net', to: ['rcpt@example.com'], headers: [] });
+        queue.cache.remove('empty:' + zone);
+
+        const delivery = await invoke(queue, 'shift', zone, { lockOwner: 'stopped' });
+        queue.releaseLockOwner('stopped');
+        await queue.stop();
+        await db.mongoclient.connect();
+        assert.equal((await deliveries.findOne({ id, seq: delivery.seq })).locked, false);
     });
 });
