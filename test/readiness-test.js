@@ -33,7 +33,7 @@ test('Readiness keeps reports of the same name from different processes apart', 
 
 test('Queue server records READY and forgets it when the process disconnects', async () => {
     let queueServer = new QueueServer();
-    queueServer.setQueue({ locks: { releaseLockOwner() {} } });
+    queueServer.setQueue({ releaseLockOwner() {}, locks: { releaseLockOwner() {} } });
 
     let client = fakeClient();
     queueServer.server.emit('client', client);

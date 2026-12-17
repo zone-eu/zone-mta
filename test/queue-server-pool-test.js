@@ -17,7 +17,7 @@ const pool = (client, func) => client.onData({ cmd: 'COUNTMETRICS', metric: 'con
 const setup = t => {
     promClient.register.getSingleMetric('zonemta_connection_pool_size').reset();
     const queueServer = new QueueServer();
-    queueServer.queue = { locks: { releaseLockOwner: () => [] } };
+    queueServer.queue = { releaseLockOwner: () => false, locks: { releaseLockOwner: () => [] } };
     const connect = id => {
         const client = new EventEmitter();
         client.send = () => false;
