@@ -282,7 +282,7 @@ A zone with `disabled: true` is skipped altogether: nothing is routed to it and 
 }
 ```
 
-The instance spawns no sender processes for the zone. Everything else stays as usual: messages are routed to it, queued, garbage collected, and bounces are queued for it. For example, an instance can keep `bounces` defined so that the bounces it generates are queued there, while only instances with clean sending addresses deliver from that zone.
+The instance spawns no sender processes for the zone, and at startup it hands the deferred deliveries it already held for the zone back to the other instances. Everything else stays as usual: messages are routed to it, queued, garbage collected, and bounces are queued for it. The setting is read at startup, so a change needs a restart. For example, an instance can keep `bounces` defined so that the bounces it generates are queued there, while only instances with clean sending addresses deliver from that zone.
 
 Do not confuse it with `queueServer.enabled: false`, which turns off every sender of the instance.
 
