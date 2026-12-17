@@ -19,7 +19,6 @@ const sendingZone = require('../lib/sending-zone');
 const RemoteQueue = require('../lib/remote-queue');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
-const sendingZone = require('../lib/sending-zone');
 
 const hasTestServices = process.env.APPCONF_dbs_mongo && process.env.APPCONF_dbs_redis;
 const invoke = (obj, method, ...args) => promisify(obj[method]).call(obj, ...args);
