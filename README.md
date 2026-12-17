@@ -735,7 +735,7 @@ The exposed metrics include a lot of different data but the most important ones 
 -   `attempt="first"` – deliveries that have never been attempted
 -   `attempt="retry"` – deferred deliveries whose next attempt is due
 
-It is reported only by instances that run with `queueServer.enabled: false`. Such an instance accepts and queues messages while other instances deliver them, and this shows how far behind delivery is. The gauges are updated once a minute.
+By default it is reported only by instances that run with `queueServer.enabled: false`. Such an instance accepts and queues messages while other instances deliver them, and this shows how far behind delivery is. The gauges are updated once a minute. See [Where the backlog gauges run](#where-the-backlog-gauges-run) to change either.
 
 This makes it a good alert source. First attempts waiting for minutes mean no sender is picking up new mail for that zone, whether the senders are down, too few or stuck. Retries also pile up when many of them for one domain become due at once and the domain connection limit holds them back, so a retry alert is a weaker signal.
 
@@ -753,7 +753,7 @@ Every intake instance reads the same queue and reports the same values, so the q
 
 `zonemta_deferred_age_buckets` exposes gauges about deliveries that are waiting for a retry, that is, at least one delivery attempt got a temporary error and the delivery was deferred. They are grouped by how long ago the message was accepted, not by the time of the next attempt, so a delivery on its tenth retry reports its real age. The zone name is exposed in the `zone` label and the age range in the `bucket` label, from `00_<5m` to `10_>72h`. Deliveries that wait for their first attempt are not counted, even when that attempt is scheduled for later.
 
-It is reported only by instances that run with `queueServer.enabled: false`, once a minute. Each update reads every deferred delivery of the queue, so with several such instances each one adds a scan.
+By default it is reported only by instances that run with `queueServer.enabled: false`, once a minute. Each update reads every deferred delivery of the queue from the `deferred_age` index, which holds only the deferred deliveries, so with several such instances each one adds a scan of that index.
 
 Example queries:
 
@@ -762,6 +762,19 @@ Example queries:
 `max by (bucket) (zonemta_deferred_age_buckets{zone="default"})` The same heatmap for one zone
 
 `max by (zone) (zonemta_deferred_age_buckets{bucket=~"09_48-72h|10_>72h"}) > 0` Deliveries that have been retried for more than two days, which is where the default retry schedule ends
+
+##### Where the backlog gauges run
+
+`queue.backlogMetrics` sets which instances report `zonemta_pickup_delay_buckets` and `zonemta_deferred_age_buckets`. The default `'auto'` reports them only on instances with `queueServer.enabled: false`. Set it to `true` to report them on an instance that also delivers, for example when no instance runs with queue processing disabled, or to `false` to turn them off on an intake instance. `queue.backlogMetricsInterval` sets how often they are updated, in milliseconds (60000 by default, at least 1000).
+
+```javascript
+queue: {
+    backlogMetrics: true,
+    backlogMetricsInterval: 60 * 1000
+}
+```
+
+Every instance that reports them runs the same queries against the same queue, so turn them on for one or a few instances rather than all of them.
 
 ##### zonemta_blacklisted
 

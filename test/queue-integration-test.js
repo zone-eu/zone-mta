@@ -562,6 +562,51 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(values.length, 3 * 11);
     });
 
+    await t.test('The deferred age gauge reads a partial index of the deferred rows', async () => {
+        const index = (await deliveries.indexes()).find(entry => entry.name === 'deferred_age');
+        assert.deepEqual(index.key, { sendingZone: 1, created: 1 });
+        assert.deepEqual(index.partialFilterExpression, { '_deferred.count': { $gte: 1 } });
+
+        const calls = [];
+        const aggregate = deliveries.constructor.prototype.aggregate;
+        deliveries.constructor.prototype.aggregate = function (pipeline, aggregateOptions) {
+            calls.push(aggregateOptions);
+            return aggregate.call(this, pipeline, aggregateOptions);
+        };
+        try {
+            await queue.deferredAgeUpdate();
+        } finally {
+            deliveries.constructor.prototype.aggregate = aggregate;
+        }
+        assert.deepEqual(calls, [{ hint: 'deferred_age' }]);
+    });
+
+    await t.test('Backlog gauges run where queue.backlogMetrics says', t => {
+        const queueServerEnabled = config.queueServer.enabled;
+        t.after(() => {
+            config.queueServer.enabled = queueServerEnabled;
+        });
+        const enabled = (backlogMetrics, queueProcessing) => {
+            config.queueServer.enabled = queueProcessing;
+            return new MailQueue({ backlogMetrics }).backlogMetricsEnabled();
+        };
+        // auto: only where queue processing is disabled
+        for (const value of [undefined, 'auto', 'sometimes']) {
+            assert.equal(enabled(value, true), false);
+            assert.equal(enabled(value, false), true);
+        }
+        for (const value of [true, 'true']) {
+            assert.equal(enabled(value, true), true);
+        }
+        for (const value of [false, 'false']) {
+            assert.equal(enabled(value, false), false);
+        }
+
+        assert.equal(new MailQueue({}).backlogMetricsInterval, 60 * 1000);
+        assert.equal(new MailQueue({ backlogMetricsInterval: '30000' }).backlogMetricsInterval, 30000);
+        assert.equal(new MailQueue({ backlogMetricsInterval: 10 }).backlogMetricsInterval, 60 * 1000);
+    });
+
     await t.test('Garbage collection reclaims the deliveries of an instance that is gone', async t => {
         const instances = db.senderDb.collection(options.collection + '.instances');
         const own = await instances.findOne({ _id: options.instanceId });

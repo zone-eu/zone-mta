@@ -118,6 +118,12 @@ module.exports = {
         // false to remove expired deliveries without one, as older versions did
         bounceExpired: true,
 
+        // where the zonemta_pickup_delay_buckets and zonemta_deferred_age_buckets gauges are
+        // reported: 'auto' only where queueServer.enabled is false, true or false to force it
+        backlogMetrics: 'auto',
+        // how often (ms) these gauges are updated, each update queries the queue
+        backlogMetricsInterval: 60 * 1000,
+
         // log every poll query from queue
         logQueuePolling: false
     },
