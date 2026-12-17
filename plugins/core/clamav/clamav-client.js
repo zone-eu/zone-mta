@@ -50,17 +50,23 @@ module.exports = (port, host, stream, done) => {
         done(...args);
     };
 
-    socket.connect(
-        port,
-        host,
-        () => {
-            socket.setTimeout(10 * 1000);
-            let client = new ClamStream();
-            stream.on('end', () => false);
-            stream.on('error', callback);
-            stream.pipe(client).pipe(socket);
+    // a stream destroyed before its end carries a message that is not going to be accepted
+    stream.once('close', () => {
+        if (!stream.readableEnded) {
+            socket.destroy();
+            let err = new Error('Scan cancelled');
+            err.code = 'ECANCELED';
+            return callback(err);
         }
-    );
+    });
+
+    socket.connect(port, host, () => {
+        socket.setTimeout(10 * 1000);
+        let client = new ClamStream();
+        stream.on('end', () => false);
+        stream.on('error', callback);
+        stream.pipe(client).pipe(socket);
+    });
 
     socket.on('readable', () => {
         let chunk;
@@ -116,5 +122,6 @@ module.exports = (port, host, stream, done) => {
         }, 5000);
     });
 
+    // bounds the connect too, so a clamd host that drops packets holds a message at most this long
     socket.setTimeout(30 * 1000);
 };

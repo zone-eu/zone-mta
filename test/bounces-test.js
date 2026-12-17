@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const bounces = require('../lib/bounces');
+const Headers = require('@zone-eu/mailsplit').Headers;
 
 test('Defer and blacklist a rejection that names the sender IP', () => {
     let bounce = bounces.check('554 5.7.1 You are not allowed to connect.');
@@ -43,4 +44,45 @@ test('Classify a rejection that arrives with a leading newline', () => {
     let bounce = bounces.check('\r\n554 5.7.1 You are not allowed to connect.');
     assert.equal(bounce.action, 'defer');
     assert.equal(bounce.category, 'blacklist');
+});
+
+test('Classify spamcop listings without www as a blacklist', () => {
+    for (let response of [
+        '550 JunkMail rejected - mx [192.0.2.1]:24706 is in an RBL: Blocked - see http://spamcop.net/bl.shtml?192.0.2.1',
+        '554 Rejected - see https://spamcop.net/bl.shtml?192.0.2.1',
+        '550 Blocked - see https://www.spamcop.net/bl.shtml?192.0.2.1'
+    ]) {
+        let result = bounces.check(response);
+        assert.equal(result.action, 'defer', response);
+        assert.equal(result.category, 'blacklist', response);
+    }
+});
+
+test('Classify the Outlook DMARC rejection as dmarc', () => {
+    let result = bounces.check('550 5.7.509 Access denied, sending domain [EXAMPLE.ORG] does not pass DMARC verification and has a DMARC policy of reject.');
+    assert.equal(result.action, 'reject');
+    assert.equal(result.category, 'dmarc');
+});
+
+test('No bounce for messages that ask for no non-delivery report', () => {
+    let canSend = headerLines =>
+        bounces.canSendBounce({
+            id: 'test',
+            seq: '001',
+            from: 'sender@example.com',
+            headers: new Headers(headerLines.map(line => ({ key: line.split(':')[0].toLowerCase(), line })))
+        });
+
+    assert.equal(canSend([]), true);
+    assert.equal(canSend(['Auto-Submitted: no']), true);
+    assert.equal(canSend(['Auto-Submitted: auto-generated']), false);
+    assert.equal(canSend(['Auto-Submitted: auto-notified']), false);
+    assert.equal(canSend(['X-Auto-Response-Suppress: All']), false);
+    assert.equal(canSend(['X-Auto-Response-Suppress: OOF, NDR']), false);
+    // DR suppresses delivery receipts, not non-delivery reports
+    assert.equal(canSend(['X-Auto-Response-Suppress: DR']), true);
+    assert.equal(canSend(['Precedence: auto_reply']), false);
+    // bulk and list mail still gets bounces
+    assert.equal(canSend(['Precedence: bulk']), true);
+    assert.equal(canSend(['Precedence: list']), true);
 });

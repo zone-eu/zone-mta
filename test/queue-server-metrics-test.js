@@ -16,7 +16,7 @@ const set = (client, pid, value) => client.onData({ cmd: 'COUNTMETRICS', metric:
 const setup = t => {
     gauge.reset();
     const queueServer = new QueueServer();
-    queueServer.queue = { locks: { releaseLockOwner: () => [] } };
+    queueServer.queue = { releaseLockOwner: () => [] };
     t.after(() => gauge.reset());
     return id => {
         const client = new EventEmitter();
