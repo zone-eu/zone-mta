@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const log = require('npmlog');
+const config = require('@zone-eu/wild-config');
 const PluginHandler = require('@zone-eu/wild-plugins');
 const plugins = require('../lib/plugins');
 const MailDrop = require('../lib/mail-drop');
@@ -24,7 +25,9 @@ function buildMessage() {
     for (let i = 0; i < 1100; i++) {
         lines.push('--BOUNDARY', 'Content-Type: text/plain', '', 'part ' + i);
     }
-    let filler = Buffer.alloc(3 * 1024 * 1024, 'a').toString('base64').replace(/.{76}/g, '$&\r\n');
+    let filler = Buffer.alloc(3 * 1024 * 1024, 'a')
+        .toString('base64')
+        .replace(/.{76}/g, '$&\r\n');
     lines.push('--BOUNDARY', 'Content-Type: application/octet-stream', 'Content-Transfer-Encoding: base64', '', filler, '--BOUNDARY--', '');
     return Buffer.from(lines.join('\r\n'));
 }
@@ -40,6 +43,9 @@ function createQueue() {
             setImmediate(callback);
         },
         setMeta(id, envelope, callback) {
+            setImmediate(callback);
+        },
+        push(id, envelope, callback) {
             setImmediate(callback);
         }
     };
@@ -97,6 +103,7 @@ function runDrop(analyzers, maxSize, failLater, done) {
         let stream = new PassThrough();
         let sizeLimiter = new SizeLimiter({ maxSize });
         stream.on('error', err => sizeLimiter.emit('error', err));
+        sizeLimiter.on('error', () => stream.resume());
         stream.pipe(sizeLimiter);
 
         new MailDrop(createQueue()).add({ id: 'test', from: 'sender@example.com', to: ['recipient@example.com'] }, sizeLimiter, err => {
@@ -147,6 +154,15 @@ test('Message over the MIME node limit is drained with a readable analyzer', (_t
     });
 });
 
+test('Message over the MIME node limit is rejected permanently with the reason', (_t, finishTest) => {
+    runDrop([], 30 * 1024 * 1024, false, result => {
+        assert.equal(result.err && result.err.code, 'EMAXLEN');
+        assert.equal(result.err.responseCode, 552);
+        assert.match(result.err.message, /child nodes/);
+        finishTest();
+    });
+});
+
 test('Message over the MIME node limit and the size limit does not throw', (_t, finishTest) => {
     // the size limiter fails as well, so the splitter gets a second error
     runDrop([], 1024 * 1024, false, result => {
@@ -164,4 +180,33 @@ test('Error emitted after the MIME node limit does not throw', (_t, finishTest) 
         assert.equal(result.err && result.err.code, 'EMAXLEN');
         finishTest();
     });
+});
+
+test('Message over the default MIME node limit is accepted with a higher maxChildNodes', (_t, finishTest) => {
+    let maxChildNodes = config.queue.maxChildNodes;
+    config.queue.maxChildNodes = 2000;
+    runDrop([], 30 * 1024 * 1024, false, result => {
+        config.queue.maxChildNodes = maxChildNodes;
+        assert.ok(!result.stalled, 'message stream was not consumed to the end');
+        assert.ok(!result.thrown, 'uncaught exception: ' + result.thrown);
+        assert.ifError(result.err);
+        finishTest();
+    });
+});
+
+test('maxChildNodes from text config is read as a number, and an unusable one keeps the default limit', async () => {
+    let maxChildNodes = config.queue.maxChildNodes;
+    try {
+        // environment variables arrive as text
+        config.queue.maxChildNodes = '2000';
+        let result = await new Promise(resolve => runDrop([], 30 * 1024 * 1024, false, resolve));
+        assert.ifError(result.err);
+
+        // a value that is not a number used to remove the limit
+        config.queue.maxChildNodes = 'abc';
+        result = await new Promise(resolve => runDrop([], 30 * 1024 * 1024, false, resolve));
+        assert.equal(result.err && result.err.code, 'EMAXLEN');
+    } finally {
+        config.queue.maxChildNodes = maxChildNodes;
+    }
 });

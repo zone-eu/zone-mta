@@ -44,6 +44,7 @@ All GELF short messages are prefixed with `<COMPONENT> [<CODE>]`, where
 | QUEUE_STORE_FAILED | Failed to store message stream or queued message. |
 | REDIS_CONNECTION_ERROR | Redis connection error. |
 | SENDER_DELIVERED_HOOK_FAILED | sender:delivered hook failed. |
+| SENDER_ERROR | Sender error, exiting to be respawned. |
 | SENDER_EXITED | Sender process exited unexpectedly. |
 | SENDER_START_TIMEOUT | Sender process startup timeout. |
 | SENDER_UNKNOWN_ZONE | Unknown sending zone. |
@@ -59,4 +60,4 @@ All GELF short messages are prefixed with `<COMPONENT> [<CODE>]`, where
 | SMTP_SOCKET_ERROR | SMTP socket error. |
 | SMTP_START_FAILED | Could not start SMTP interface (master). |
 | SMTP_TLS_SETUP_FAILED | Failed to set up TLS. |
-| UNCAUGHT_EXCEPTION | Uncaught exception in master process. |
+| UNCAUGHT_EXCEPTION | Uncaught exception in the master or a child process, which then exits. |

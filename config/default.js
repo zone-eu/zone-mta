@@ -7,15 +7,25 @@ module.exports = {
     //user: 'nobody',
     //group: 'nogroup',
 
-    // App name to be used in the Received headers and greeting messages
+    // App name shown in the Received header added on delivery
     name: 'ZoneMTA',
+
+    // If true then the Received header added on delivery leaves out "(Authenticated sender: <login>)",
+    // so recipients do not see the SMTP AUTH or API user of the submitter
+    hideAuthenticatedSender: false,
 
     // App key for process name
     ident: 'zone-mta',
 
     // How long to wait (in ms) for child processes to finish the work they already have in
     // hand when shutting down. Once this passes the remaining processes are closed forcefully.
+    // The children stop draining exitFlushTimeout earlier, so their exit flush fits in it.
     shutdownTimeout: 10 * 1000,
+
+    // How long (in ms) a process that is exiting waits for the 'process:exit' plugin hooks and
+    // for its GELF messages to be sent before it exits anyway. At most a third of
+    // shutdownTimeout, a larger value is lowered to that with a warning.
+    exitFlushTimeout: 3 * 1000,
 
     dbs: {
         // database connection string
@@ -45,6 +55,9 @@ module.exports = {
 
         // Collection name for GridFS storage
         gfs: 'mail',
+
+        // Maximum number of MIME parts in a message, a message with more is rejected
+        maxChildNodes: 1000,
 
         // Collection name for the queue
         collection: 'zone-queue',
@@ -89,10 +102,13 @@ module.exports = {
 
         // If authentication is enabled (config.smtpInterfaces.feeder.authentication is true) then make a HTTP
         // request with Authorization:Basic header to the specified URL. If it succeeds (HTTP response code 200),
-        // the the user is considered as authenticated
+        // the the user is considered as authenticated. A 4xx response rejects the credentials (535), no response,
+        // a 5xx response or a 408, 425 or 429 response fails the attempt as temporary (454)
         'core/http-auth': {
             enabled: false, // 'receiver'
-            url: 'http://localhost:12080/test-auth'
+            url: 'http://localhost:12080/test-auth',
+            // ms without an answer before the attempt fails as temporary (454)
+            timeout: 5000
         },
 
         // Validate message dropped to the API
@@ -146,6 +162,8 @@ module.exports = {
             },
             disableInterfaces: ['forwarder'], // do not bounce messages from this interface
             sendingZone: 'bounces',
+            // X-<appName>-Queue-ID and X-<appName>-Sender in the delivery report, without spaces or colons
+            appName: 'ZoneMTA',
 
             // Send a warning email about delayed delivery
             delayEmail: {
@@ -166,7 +184,9 @@ module.exports = {
                     },
                     // use same queue for handling bounces as for the original message
                     // if not set then default queue is used
-                    sendingZone: 'myzonename'
+                    sendingZone: 'myzonename',
+                    // if not set then default appName is used
+                    appName: 'ZoneMTA'
                 }
             }
         },
@@ -228,6 +248,9 @@ module.exports = {
         feeder: {
             enabled: true,
 
+            // name in the SMTP greeting, "220 <hostname> ESMTP Welcome to <name>", the interface key if not set
+            name: 'ZoneMTA',
+
             // should it use HAProxy PROXY protocol?
             useProxy: false,
 
@@ -238,6 +261,10 @@ module.exports = {
 
             // max message size in bytes
             maxSize: 30 * 1024 * 1024, // 30 MB
+
+            // an oversized message is still read to the end so the client gets the 552,
+            // but past maxSize times this factor the connection is closed
+            maxSizeDrainFactor: 2,
 
             // bind to localhost only
             host: '127.0.0.1',
@@ -320,7 +347,11 @@ module.exports = {
 
         // hardcoded user credentials for the example authentication URL 'http://localhost:12080/test-auth'
         user: 'zone', // username for the static example auth url
-        pass: 'test' // password for the static example auth url
+        pass: 'test', // password for the static example auth url
+
+        // if true, every route except /health, /ready and /metrics requires HTTP Basic Auth with user and pass above.
+        // The API refuses to start with it enabled and the example credentials
+        basicAuth: false
     },
 
     // Data channel server for retrieving info about messages to be delivered
@@ -411,6 +442,10 @@ module.exports = {
             // If true then does not resolve IPv6 addresses even if these exist.
             // Use it if you can not use IPv6
             ignoreIPv6: true,
+
+            // If true then this instance routes and queues messages for this zone but runs no
+            // sender processes for it, delivery is left to other instances that share the database
+            disabledDelivery: false,
 
             // How many child processes to run for this zone
             processes: 1,
@@ -504,7 +539,7 @@ module.exports = {
 
     blacklist: {
         // when an IP is blacklisted then disable using this ip for a domain for the next ttl ms
-        // this is in memory only, so if you restart or reload the server the blacklist gets cleared
+        // entries are stored in MongoDB, a restart keeps them; list and delete them with the /blacklist API
         ttl: 1 * 60 * 60 * 1000
     },
 

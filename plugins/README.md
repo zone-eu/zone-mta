@@ -52,7 +52,7 @@ module.exports.init = async app => {
 };
 ```
 
-The property `enabled` indicates if the plugin must be loaded or not. The value indicates the context where this plugins should be loaded, if you pass `true` then the plugin is loaded in _'receiver'_ context (eg. when accepting messages to the queue). To use also delivery hooks you should set the value as _'sender'_ or if you want to use hooks in both contexts, use an array of context strings. _'main'_ runs in the master process.
+The property `enabled` indicates if the plugin must be loaded or not, and in which context. A false value or an empty array disables the plugin. A context name loads it in that context only: _'receiver'_ accepts messages to the queue, _'sender'_ delivers them and _'main'_ runs in the master process. To use hooks in several contexts, use an array of context names. `true` or `'*'` loads the plugin in every context, and so does setting the plugin itself to `true` instead of an options object.
 
 ```json
 {
@@ -105,6 +105,7 @@ app.addHook('smtp:auth', async (a, b, next) => {
 The following hooks may be called in any context
 
 -   **'log:entry'** with arguments `entry`, called when something happens with a message. See `entry.action` for exact cause of the log event
+-   **'process:exit'** with arguments `code`, called before the process exits. Send what your plugin still holds, such as buffered log events, and call `next()` once it is sent. The hooks of all plugins run at the same time. The process exits `exitFlushTimeout` (5 seconds by default, at most a third of `shutdownTimeout`) after the exit starts, whatever the hooks do
 
 **'main' context**
 
@@ -147,6 +148,8 @@ To use these hooks you need to set `enabled` to `'sender'` or `['sender',...]`
 ### Errors
 
 If you throw an error with the smtp hook then the error message is returned to the client as the SMTP response. To set a specific return code to be returned, use `responseCode` property. Hook is processed until first error occurs.
+
+The exception is an error raised while a message is received over SMTP (the `smtp:data` hook and the `message:*` hooks that process the message). Such an error without a `responseCode` is treated as an internal failure, because its text can carry internal details such as database hosts: it is logged and the client gets a generic `451 Failed to queue message, please try again later`. To send your own message to the client, set `responseCode`, for example `err.responseCode = 450` for a quota that is used up.
 
 ```javascript
 app.addHook('smtp:auth', async (auth, session) => {
