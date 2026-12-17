@@ -17,6 +17,7 @@ const db = require('../lib/db');
 const MailQueue = require('../lib/mail-queue');
 const sendingZone = require('../lib/sending-zone');
 const RemoteQueue = require('../lib/remote-queue');
+const gridfsPending = require('../lib/gridfs-pending');
 const APIServer = require('../lib/api-server');
 const plugins = require('../lib/plugins');
 const { SendingZone } = require('../lib/sending-zone');
@@ -291,6 +292,39 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await deliveries.deleteMany({ id: 'slowqueued' });
         await files.deleteMany({});
         await chunks.deleteMany({});
+    });
+
+    await t.test('Marker deadlines follow the database clock, not the host clock', async t => {
+        const chunks = queue.mongodb.collection(options.gfs + '.chunks');
+        const pending = queue.mongodb.collection(options.gfs + '.pending');
+        const live = new ObjectId();
+        const abandoned = new ObjectId();
+        const skewed = async (offset, action) => {
+            t.mock.timers.enable({ apis: ['Date'], now: Date.now() + offset });
+            try {
+                return await action();
+            } finally {
+                t.mock.timers.reset();
+            }
+        };
+
+        // a writer whose clock is behind would otherwise write a deadline that has already passed
+        await skewed(-10 * 60000, () => promisify(gridfsPending.markPending)(queue.mongodb, options.gfs, live, 'writing'));
+        gridfsPending.stopPending(live);
+        await chunks.insertOne({ files_id: live, n: 0, data: Buffer.from('live') });
+        await pending.insertOne({ _id: abandoned, state: 'writing', expires: new Date(Date.now() - 60000) });
+        await chunks.insertOne({ files_id: abandoned, n: 0, data: Buffer.from('abandoned') });
+
+        // and a collector whose clock is ahead would take the live upload for an abandoned one
+        await skewed(10 * 60000, () => queue.collectPendingGridfs());
+
+        assert.ok(await pending.findOne({ _id: live }));
+        assert.equal(await chunks.countDocuments({ files_id: live }), 1);
+        assert.equal(await pending.findOne({ _id: abandoned }), null);
+        assert.equal(await chunks.countDocuments({ files_id: abandoned }), 0);
+
+        await pending.deleteOne({ _id: live });
+        await chunks.deleteMany({ files_id: live });
     });
 
     await t.test('Garbage collection bounces an expired delivery', async () => {
