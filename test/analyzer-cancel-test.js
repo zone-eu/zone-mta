@@ -3,12 +3,13 @@
 const test = require('node:test');
 const http = require('node:http');
 const net = require('node:net');
+const assert = require('node:assert/strict');
 const PassThrough = require('stream').PassThrough;
 
 const rspamd = require('../plugins/core/rspamd');
 const clamav = require('../plugins/core/clamav');
 
-function loadAnalyzer(plugin, config) {
+function loadAnalyzer(plugin, config, hooks) {
     let analyzer;
     let app = {
         config: Object.assign({ interfaces: ['*'], ignoreOrigins: [] }, config),
@@ -17,7 +18,11 @@ function loadAnalyzer(plugin, config) {
         addAnalyzerHook: hook => {
             analyzer = hook;
         },
-        addHook: () => false
+        addHook: (name, handler) => {
+            if (hooks) {
+                hooks[name] = handler;
+            }
+        }
     };
     plugin.init(app, () => false);
     return analyzer;
@@ -82,4 +87,57 @@ test('core/clamav closes its clamd connection when the message fails', async t =
             opened = resolve;
         })
     );
+});
+
+// Runs a short message through the analyzer, resolves when the analyzer ends its output
+function scanMessage(analyzer, envelope) {
+    let source = new PassThrough();
+    source.on('error', () => false);
+    let destination = new PassThrough();
+    destination.resume();
+    let ended = new Promise(resolve => destination.once('end', resolve));
+    analyzer(envelope, source, destination);
+    source.end('Subject: test\r\n\r\nHello\r\n');
+    return ended;
+}
+
+test('core/clamav passes the message on only after clamd has answered', async t => {
+    // clamd answers after the client has ended its side
+    let server = net.createServer({ allowHalfOpen: true }, socket => {
+        let received = Buffer.alloc(0);
+        socket.on('data', chunk => {
+            received = Buffer.concat([received, chunk]);
+            // the zero length chunk that ends INSTREAM
+            if (received.length >= 4 && received.subarray(-4).readInt32BE(0) === 0) {
+                setTimeout(() => socket.end('stream: Eicar-Test-Signature FOUND\x00'), 300);
+            }
+        });
+    });
+    let port = await startScanner(t, server);
+
+    let envelope = { id: 'test', interface: 'feeder' };
+    await scanMessage(loadAnalyzer(clamav, { port, host: '127.0.0.1' }), envelope);
+    // message:queue runs once the analyzer output has ended, the verdict is there by then
+    assert.deepEqual(envelope.virus, { clean: false, response: 'Eicar-Test-Signature' });
+});
+
+test('core/clamav accepts a message it could not scan, or answers 451 with deferOnError', async t => {
+    // a port nothing listens on
+    let probe = net.createServer();
+    let port = await startScanner(t, probe);
+    await new Promise(resolve => probe.close(resolve));
+
+    for (let deferOnError of [false, true]) {
+        let hooks = {};
+        let envelope = { id: 'test', interface: 'feeder' };
+        await scanMessage(loadAnalyzer(clamav, { port, host: '127.0.0.1', deferOnError }, hooks), envelope);
+        assert.ok(envelope.virusScanError);
+
+        let err = await new Promise(resolve => hooks['message:queue'](envelope, {}, resolve));
+        if (deferOnError) {
+            assert.equal(err.responseCode, 451);
+        } else {
+            assert.equal(err, undefined);
+        }
+    }
 });

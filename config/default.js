@@ -164,7 +164,10 @@ module.exports = {
             port: 3310,
             host: '127.0.0.1',
             interfaces: ['feeder'], // use ['*'] to scan messages from all interfaces
-            ignoreOrigins: [] // a list of source IP addresses to ignore virus results for
+            ignoreOrigins: [], // a list of source IP addresses to ignore virus results for
+            // if true then a message clamd could not scan (not reachable, timed out) is refused with
+            // 451 instead of accepted unscanned
+            deferOnError: false
         },
 
         // If enabled then checks message against a Rspamd server
