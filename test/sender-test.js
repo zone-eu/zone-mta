@@ -536,3 +536,17 @@ test('A delivery a sender:connect hook rejects is not marked as having tried', a
     assert.match(err.message, /No route/);
     assert.ok(!delivery.connectAttempted);
 });
+
+test('MTA-STS is not checked against the relay host of a zone', () => {
+    let sender = Object.create(Sender.prototype);
+    sender.mtaStsHandler = { enabled: true };
+
+    sender.zone = { name: 'relay', host: 'relay.example.net' };
+    assert.deepEqual(sender.getMtaStsOptions({ domain: 'gmail.com' }), { enabled: false });
+    // a delivery with MX hosts of its own still goes to the recipient domain
+    assert.equal(sender.getMtaStsOptions({ domain: 'gmail.com', mx: [{ exchange: 'mx.gmail.com' }] }), sender.mtaStsHandler);
+
+    sender.zone = { name: 'direct' };
+    assert.equal(sender.getMtaStsOptions({ domain: 'gmail.com' }), sender.mtaStsHandler);
+    assert.deepEqual(sender.getMtaStsOptions({ domain: 'gmail.com', skipSTS: true }), { enabled: false });
+});
