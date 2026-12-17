@@ -1095,6 +1095,46 @@ test('a heartbeat aborts an open upload when collection claims it', (_t, finishT
     });
 });
 
+test('an upload that lost its marker deletes the chunks that landed after the claim', (_t, finishTest) => {
+    let state = { files: [], chunks: [], pending: [] };
+    let { queue } = makeQueue(state);
+    let timers = captureTimers();
+    let source = new PassThrough();
+    let upload = new Writable({
+        write(chunk, encoding, cb) {
+            upload.chunks.insertOne({ files_id: upload.id, n: 0 }).then(() => cb(), cb);
+        }
+    });
+    upload.id = 'files-1';
+    upload.files = { insertOne: async () => {} };
+    upload.chunks = {
+        insertOne: doc =>
+            new Promise(resolve => {
+                // collection claims the marker, and has already removed the chunks, while this
+                // insert is still on its way to Mongo
+                state.pending[0].collecting = 'collector';
+                timers.tick();
+                setImmediate(() => {
+                    state.chunks.push(doc);
+                    resolve();
+                });
+            })
+    };
+    queue.gridstore = { openUploadStream: () => upload };
+    queue.store('lost', source, err => {
+        timers.restore();
+        assert.ok(err);
+        // once every insert has landed
+        setTimeout(() => {
+            assert.equal(state.chunks.length, 0);
+            // the claimed marker is the collector's to remove
+            assert.equal(state.pending.length, 1);
+            finishTest();
+        }, 20);
+    });
+    source.write('partial body');
+});
+
 test('release marks the body before removing the last delivery', (_t, finishTest) => {
     let state = {
         files: [{ _id: 'a', filename: 'message 1' }],
