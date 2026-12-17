@@ -36,7 +36,7 @@ test('A zone this instance does not deliver hands its deferred deliveries back',
         { id: 'd', seq: '001', sendingZone: 'default', assigned: 'intake', locked: false }
     ]);
 
-    assert.equal(await queue.releaseZoneAssignments('Bulk'), 1);
+    assert.equal(await queue.releaseZoneAssignments(['Bulk']), 1);
     const assigned = Object.fromEntries((await deliveries.find({}).toArray()).map(row => [row.id, row.assigned]));
     // only the unlocked row of this instance in that zone
     assert.deepEqual(assigned, { a: 'no', b: 'intake', c: 'other', d: 'intake' });
