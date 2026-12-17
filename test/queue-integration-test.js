@@ -56,10 +56,14 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     assert.equal(db.senderDb.databaseName, databaseName);
 
     const delayed = [];
+    const bounced = [];
     plugins.handler = {
         runHooks(name, args, callback) {
             if (name === 'queue:delayed') {
                 delayed.push(args[2]);
+            }
+            if (name === 'queue:bounce') {
+                bounced.push(args[0]);
             }
             setImmediate(callback);
         },
@@ -148,6 +152,112 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getDelivery', 'expired', '001'), false);
         assert.equal(await invoke(queue, 'getMeta', 'expired'), false);
         assert.equal(await queue.mongodb.collection(options.gfs + '.chunks').countDocuments(), 0);
+        // no envelope sender to address a bounce to
+        assert.equal(bounced.length, 0);
+    });
+
+    await t.test('Garbage collection bounces an expired delivery', async () => {
+        const created = new Date(1000);
+        await invoke(queue, 'store', 'bounced', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'bounced', {
+            from: 'sender@example.com',
+            to: ['rcpt@example.net'],
+            interface: 'feeder',
+            headers: [{ key: 'subject', line: 'Subject: test' }]
+        });
+        await deliveries.insertOne({
+            _id: ObjectId.createFromTime(1),
+            id: 'bounced',
+            seq: '001',
+            recipient: 'rcpt@example.net',
+            sendingZone: 'default',
+            sessionId: 'session',
+            created,
+            locked: false,
+            _deferred: { count: 3, response: '451 4.7.1 Try again later' }
+        });
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'bounced', '001'), false);
+        assert.equal(bounced.length, 1);
+        assert.equal(bounced[0].id, 'bounced');
+        assert.equal(bounced[0].from, 'sender@example.com');
+        assert.equal(bounced[0].to, 'rcpt@example.net');
+        assert.equal(bounced[0].zone, 'default');
+        assert.deepEqual(bounced[0].arrivalDate, created);
+        assert.equal(bounced[0].headers.getFirst('subject'), 'test');
+        assert.equal(bounced[0].category, 'expired');
+        assert.match(bounced[0].response, /maximum queue time, last error: 451 4\.7\.1 Try again later$/);
+    });
+
+    await t.test('Garbage collection bounces an expired delivery with the bounce a sender could not queue', async () => {
+        await invoke(queue, 'store', 'rejected', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'rejected', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({
+            _id: ObjectId.createFromTime(1),
+            id: 'rejected',
+            seq: '001',
+            recipient: 'rcpt@example.net',
+            locked: false,
+            _bounce: { category: 'recipient', response: '550 5.1.1 User unknown' }
+        });
+        let bouncedBefore = bounced.length;
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'rejected', '001'), false);
+        assert.equal(bounced.length, bouncedBefore + 1);
+        assert.equal(bounced.at(-1).category, 'recipient');
+        assert.equal(bounced.at(-1).response, '550 5.1.1 User unknown');
+    });
+
+    await t.test('A delivery marked for a bounce is deferred without a delay notice', async () => {
+        await invoke(queue, 'store', 'marked', Readable.from([Buffer.from('rejected message')]));
+        await invoke(queue, 'setMeta', 'marked', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({ id: 'marked', seq: '001', recipient: 'rcpt@example.net', locked: true, _deferred: { first: 1, last: 1, count: 1 } });
+        const marker = { category: 'recipient', response: '550 5.1.1 User unknown' };
+        assert.equal(await invoke(queue, 'markBounce', 'marked', '001', marker), true);
+        assert.equal(await invoke(queue, 'markBounce', 'missing', '001', marker), false);
+
+        let delayedBefore = delayed.length;
+        await invoke(queue, 'deferDelivery', { id: 'marked', seq: '001' }, 1000, { response: marker.response });
+        assert.equal(delayed.length, delayedBefore);
+
+        let delivery = await invoke(queue, 'getDelivery', 'marked', '001');
+        assert.equal(delivery.locked, false);
+        assert.equal(delivery._bounce.category, 'recipient');
+        await invoke(queue, 'removeMessage', 'marked');
+    });
+
+    await t.test('Garbage collection removes an expired delivery with an empty envelope sender without a bounce', async () => {
+        await invoke(queue, 'store', 'nullsender', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'nullsender', { from: '', headers: [] });
+        await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'nullsender', seq: '001', recipient: 'rcpt@example.net', locked: false });
+        let bouncedBefore = bounced.length;
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'nullsender', '001'), false);
+        assert.equal(await invoke(queue, 'getMeta', 'nullsender'), false);
+        assert.equal(bounced.length, bouncedBefore);
+    });
+
+    await t.test('Garbage collection keeps an expired delivery whose bounce could not be queued', async () => {
+        await invoke(queue, 'store', 'unbounced', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'unbounced', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({ _id: ObjectId.createFromTime(1), id: 'unbounced', seq: '001', recipient: 'rcpt@example.net', locked: false });
+
+        let runHooks = plugins.handler.runHooks;
+        plugins.handler.runHooks = (name, args, callback) => setImmediate(() => callback(name === 'queue:bounce' ? new Error('Queue unavailable') : null));
+        try {
+            await queue.clearGarbage();
+        } finally {
+            plugins.handler.runHooks = runHooks;
+        }
+
+        let delivery = await invoke(queue, 'getDelivery', 'unbounced', '001');
+        assert.equal(delivery.locked, true);
+        assert.equal(delivery.assigned, options.instanceId);
+        assert.equal(delivery._bounce.category, 'expired');
+        await invoke(queue, 'removeMessage', 'unbounced');
     });
 
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {

@@ -296,3 +296,31 @@ test('Email bounce sends from the return path domain and reports the sending hos
         finishTest();
     });
 });
+
+test('Email bounce reports a bounce that could not be queued', (_t, finishTest) => {
+    const app = createApp();
+    emailBounce.init(app, () => {});
+
+    const bounce = {
+        id: 'message-id',
+        zone: 'default',
+        from: 'sender@example.com',
+        to: [{ address: 'failed@example.com' }],
+        seq: '001',
+        headers: createHeaders(),
+        arrivalDate: new Date('2026-03-25T10:00:00Z').toISOString(),
+        response: '550 5.1.1 No such user'
+    };
+
+    const maildrop = {
+        add(envelope, stream, callback) {
+            stream.resume();
+            callback(new Error('Queue unavailable'));
+        }
+    };
+
+    app.hooks.get('queue:bounce')(bounce, maildrop, err => {
+        assert.equal(err && err.message, 'Queue unavailable');
+        finishTest();
+    });
+});

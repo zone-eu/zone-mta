@@ -197,14 +197,15 @@ Status: ${getStatusCode(bounce, isDelayed)}
                         bounceType: 'failure',
                         error: err.message
                     });
-                } else {
-                    app.remotelog(bounce.id, bounce.seq, 'QUEUE_BOUNCE', {
-                        queued: 'yes',
-                        bounceType: 'failure',
-                        bounceId: envelope.id
-                    });
+                    // the caller may keep the original delivery until its bounce is queued
+                    return next(err);
                 }
 
+                app.remotelog(bounce.id, bounce.seq, 'QUEUE_BOUNCE', {
+                    queued: 'yes',
+                    bounceType: 'failure',
+                    bounceId: envelope.id
+                });
                 next();
             });
         });
