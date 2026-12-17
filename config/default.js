@@ -71,6 +71,14 @@ module.exports = {
         // default zone for any other mail not specified by zone
         defaultZone: 'default',
 
+        // let any instance retry a deferred delivery instead of only the one that deferred it,
+        // so the retry may go out from another instance's IP addresses. A zone can set its own
+        retryFromAnyInstance: false,
+        // attempts a delivery gets on one instance before it is released to any instance, as
+        // greylisting expects retries from the same address; a greylisting response never
+        // releases it. An instance that takes back a delivery it released tries another address
+        retryFromAnyInstanceAfter: 3,
+
         // one entry per retry of a deferred delivery: how long to wait before it, in milliseconds.
         // The number of entries is the number of retries, and their sum is how long a delivery is
         // retried before it is bounced, about 48 hours here. A zone can set its own deferTimes
@@ -483,6 +491,9 @@ module.exports = {
             // the connections.
             connections: 10,
 
+            // Let any instance retry a deferred delivery of this zone, overrides queue.retryFromAnyInstance
+            // retryFromAnyInstance: true,
+            // retryFromAnyInstanceAfter: 3,
             // Retry schedule and queue lifetime for this zone instead of queue.deferTimes and
             // queue.maxQueueTime. Each deferTimes entry is one retry, so this schedule retries 4
             // times over 2h45m and then bounces; maxQueueTime 0 disables expiry
