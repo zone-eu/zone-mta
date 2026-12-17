@@ -66,7 +66,8 @@ module.exports = {
         // Collection name for the queue
         collection: 'zone-queue',
 
-        // set to true if you do not want old data to be removed
+        // set to true if you do not want old data to be removed, this also keeps what interrupted
+        // GridFS uploads and deletes left behind
         disableGC: false,
 
         // default zone for any other mail not specified by zone
