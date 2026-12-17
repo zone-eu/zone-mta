@@ -277,6 +277,14 @@ Subject: Hello!
 Hello world'
 ```
 
+#### Authentication
+
+The API listens on localhost by default and has no authentication. Before exposing it on another address, set `api.basicAuth: true`: every route except `/health`, `/ready` and `/metrics` then requires HTTP Basic Auth with `api.user` and `api.pass`. The API refuses to start with Basic Auth enabled while those are empty or the example `zone`/`test`.
+
+```bash
+curl -u admin:secret http://localhost:8080/zones
+```
+
 #### Zone status
 
 You can check the current state of a sending zone (for example "default") with the following query
