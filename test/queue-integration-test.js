@@ -28,7 +28,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     const databaseName = 'zone_mta_test_' + suffix;
     const domain = suffix + '.test';
     const dnsKey = 'resolve_' + domain + '_MX';
-    const options = { collection: 'deliveries', gfs: config.queue.gfs, instanceId: 'queue-test', maxQueueTime: 60000 };
+    const options = { collection: 'deliveries', gfs: config.queue.gfs, instanceId: 'queue-test', maxQueueTime: 60000, emptyZoneCacheTtl: 7000 };
     const queue = new MailQueue(options);
 
     Object.assign(config.dbs, {
@@ -135,6 +135,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(delayed[0].first, retry._deferred.first);
         await invoke(queue, 'remove', id, retry.seq);
         assert.equal(await invoke(queue, 'shift', zone), false);
+        assert.equal(queue.cache.data.get('empty:' + zone).ttl, options.emptyZoneCacheTtl);
         assert.equal(await invoke(queue, 'getInfo', id), false);
         assert.equal(await invoke(queue, 'getMeta', id), false);
         assert.deepEqual(await suppressionRequest('DELETE', { id: suppressed.id }), { deleted: suppressed.id });
