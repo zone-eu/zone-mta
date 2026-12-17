@@ -102,9 +102,10 @@ module.exports = {
         // A zone can set its own maxQueueTime, 0 disables expiry
         maxQueueTime: 30 * 24 * 3600 * 1000,
 
-        // refuse a message (451 on SMTP, 503 on HTTP) if it takes longer than this from
-        // the start of its upload to the answer, GC keeps a grace of at least twice this
-        maxIntakeTime: 5 * 60 * 1000,
+        // refuse a message (451 on SMTP, 503 on HTTP) if it takes longer than this (ms) from
+        // the start of its upload to the answer, GC keeps a grace of at least twice this.
+        // 0 or false turns the limit off, which is the default
+        maxIntakeTime: 0,
         // how long (ms) a zone stays marked empty after a delivery request found nothing to send in it,
         // requests for a zone marked empty are answered without a MongoDB query
         emptyZoneCacheTtl: 5 * 1000,
