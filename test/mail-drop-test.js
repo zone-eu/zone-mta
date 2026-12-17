@@ -154,6 +154,15 @@ test('Message over the MIME node limit is drained with a readable analyzer', (_t
     });
 });
 
+test('Message over the MIME node limit is rejected permanently with the reason', (_t, finishTest) => {
+    runDrop([], 30 * 1024 * 1024, false, result => {
+        assert.equal(result.err && result.err.code, 'EMAXLEN');
+        assert.equal(result.err.responseCode, 552);
+        assert.match(result.err.message, /child nodes/);
+        finishTest();
+    });
+});
+
 test('Message over the MIME node limit and the size limit does not throw', (_t, finishTest) => {
     // the size limiter fails as well, so the splitter gets a second error
     runDrop([], 1024 * 1024, false, result => {
