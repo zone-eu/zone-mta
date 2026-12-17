@@ -362,6 +362,35 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await invoke(queue, 'removeMessage', 'marked');
     });
 
+    await t.test('Garbage collection removes an expired delivery whose DSN was already queued without bouncing it again', async () => {
+        await invoke(queue, 'store', 'dsnqueued', Readable.from([Buffer.from('expired message')]));
+        await invoke(queue, 'setMeta', 'dsnqueued', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertMany([
+            {
+                _id: ObjectId.createFromTime(1),
+                id: 'dsnqueued',
+                seq: '001',
+                recipient: 'rcpt@example.net',
+                locked: false,
+                _bounce: { category: 'recipient', response: '550 5.1.1 User unknown' }
+            },
+            { id: 'dsnqueued', seq: '002', recipient: 'other@example.net', locked: false }
+        ]);
+
+        // only a delivery marked for a bounce records its DSN
+        await queue.markBounceQueued('dsnqueued', '001', 'dsn-id');
+        await queue.markBounceQueued('dsnqueued', '002', 'dsn-id');
+        assert.equal((await invoke(queue, 'getDelivery', 'dsnqueued', '001'))._bounce.dsn, 'dsn-id');
+        assert.equal((await invoke(queue, 'getDelivery', 'dsnqueued', '002'))._bounce, undefined);
+
+        await deliveries.deleteOne({ id: 'dsnqueued', seq: '002' });
+        let bouncedBefore = bounced.length;
+        await queue.clearGarbage();
+
+        assert.equal(await invoke(queue, 'getDelivery', 'dsnqueued', '001'), false);
+        assert.equal(bounced.length, bouncedBefore);
+    });
+
     await t.test('Garbage collection removes an expired delivery with an empty envelope sender without a bounce', async () => {
         await invoke(queue, 'store', 'nullsender', Readable.from([Buffer.from('expired message')]));
         await invoke(queue, 'setMeta', 'nullsender', { from: '', headers: [] });

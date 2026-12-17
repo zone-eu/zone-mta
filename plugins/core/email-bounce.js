@@ -219,7 +219,14 @@ Status: ${getStatusCode(bounce, isDelayed)}
                     bounceType: 'failure',
                     bounceId: envelope.id
                 });
-                next();
+
+                // a later queue:bounce hook may fail and the bounce be retried, the delivery
+                // records its DSN as queued so the retry does not send another one
+                app.getQueue()
+                    .markBounceQueued(bounce.id, bounce.seq, envelope.id)
+                    .catch(err => app.logger.error('Bounce', '%s.%s Failed to record the queued DSN %s. %s', bounce.id, bounce.seq, envelope.id, err.message))
+                    // out of the promise chain, so an error further down the hooks is not swallowed
+                    .then(() => setImmediate(next));
             });
         });
     });
