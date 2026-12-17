@@ -141,7 +141,7 @@ test('Email bounce includes original recipients when it differs from the failed 
     });
 });
 
-function renderBounce(hookName, response) {
+function renderBounce(hookName, response, extra) {
     const app = createApp();
     app.config.delayEmail = { enabled: true, after: 1000 };
     emailBounce.init(app, () => {});
@@ -156,7 +156,8 @@ function renderBounce(hookName, response) {
         headers: createHeaders(),
         name: 'mx.example.com',
         arrivalDate: new Date('2026-03-25T10:00:00Z').toISOString(),
-        response
+        response,
+        ...extra
     };
 
     return new Promise((resolve, reject) => {
@@ -198,6 +199,22 @@ test('Email bounce reports the enhanced status code of the reply when its class 
     assert.equal(await status('queue:bounce', '550 5.1.01 invalid'), '5.0.0');
     assert.equal(await status('queue:bounce', '550 5.10.100 valid'), '5.10.100');
     assert.equal(await status('queue:bounce', '550 5.0.0 valid'), '5.0.0');
+});
+
+test('Email bounce reports an expired delivery as 5.4.7 with the last reply as its diagnostic code', async () => {
+    const response = 'Message was not delivered within the maximum queue time, last error: 451 4.7.1 Try again later';
+    let message = await renderBounce('queue:bounce', response, { category: 'expired', lastResponse: '451 4.7.1 Try again later' });
+    assert.equal(message.match(/^Status: (.*)$/m)[1], '5.4.7');
+    assert.equal(message.match(/^Diagnostic-Code: (.*)$/m)[1], 'smtp; 451 4.7.1 Try again later');
+
+    // never tried, so there is no reply to report
+    message = await renderBounce('queue:bounce', 'Message was not delivered within the maximum queue time', { category: 'expired' });
+    assert.equal(message.match(/^Status: (.*)$/m)[1], '5.4.7');
+    assert.ok(!/^Diagnostic-Code:/m.test(message));
+    assert.ok(/^Final-Recipient: rfc822; failed@example\.com$/m.test(message));
+
+    message = await renderBounce('queue:bounce', '550 5.1.1 No such user', { category: 'recipient' });
+    assert.equal(message.match(/^Diagnostic-Code: (.*)$/m)[1], 'smtp; 550 5.1.1 No such user');
 });
 
 test('Email bounce names its delivery-status fields after appName, per zone when set there', async () => {
