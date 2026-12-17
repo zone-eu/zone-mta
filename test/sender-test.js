@@ -360,3 +360,93 @@ test('Failed connections log no address when either address family could have be
     assert.equal(entries[0].action, 'DEFERRED');
     assert.ok(!entries[0].data.ip);
 });
+
+// MX hosts on documentation addresses, each one routed by the sender:connect hook to a local
+// server, so failover between MX hosts can be tested without a second loopback address
+function routedMxList(count) {
+    let list = [];
+    for (let i = 1; i <= count; i++) {
+        list.push({ priority: i, exchange: `mx${i}.example.com`, A: [`192.0.2.${i}`], AAAA: [] });
+    }
+    return list;
+}
+
+async function routeConnections(t, routes) {
+    let ports = new Map();
+    for (let [host, server] of Object.entries(routes)) {
+        ports.set(host, await listen(server));
+        t.after(() => server.close());
+    }
+    let runHooks = plugins.handler.runHooks;
+    plugins.handler.runHooks = (name, args, done) => {
+        if (name !== 'sender:connect') {
+            return done();
+        }
+        let connOpts = args[1];
+        let port = ports.get(connOpts.host);
+        if (!port) {
+            return done(new Error(`No route to ${connOpts.host}`));
+        }
+        let socket = net.connect(port, '127.0.0.1', () => {
+            connOpts.socket = socket;
+            done();
+        });
+        socket.once('error', done);
+    };
+    t.after(() => {
+        plugins.handler.runHooks = runHooks;
+    });
+}
+
+function connectRouted(sender, mx) {
+    let delivery = { id: 'test', seq: String(++seq).padStart(3, '0'), domain: 'example.com', mx, zoneAddress: { address: '127.0.0.1', name: 'localhost' } };
+    return new Promise(resolve => {
+        sender.getConnectionWithCache(delivery, (err, connection) => {
+            let result = { err, delivery, host: connection && connection.connected && connection.options.host, secure: !!(connection && connection.secure) };
+            if (connection) {
+                connection.close();
+            }
+            setImmediate(() => resolve(result));
+        });
+    });
+}
+
+// Advertises STARTTLS and answers the handshake with plaintext. After two failed
+// handshakes (the reduced ClientHello retry included) it refuses the plaintext retry with 421
+function brokenStartTls() {
+    let server = net.createServer(socket => {
+        server.connections++;
+        if (server.tlsFailures >= 2) {
+            return socket.end('421 4.3.2 Service not available, try again later\r\n');
+        }
+        socket.write('220 mx1.example.com ESMTP\r\n');
+        socket.on('data', chunk => {
+            let line = chunk.toString();
+            if (/^EHLO/i.test(line)) {
+                socket.write('250-mx1.example.com\r\n250 STARTTLS\r\n');
+            } else if (/^STARTTLS/i.test(line)) {
+                server.tlsFailures++;
+                // plaintext where the TLS handshake is expected
+                socket.end('220 Ready to start TLS\r\nnot a TLS record\r\n');
+            }
+        });
+        socket.on('error', () => false);
+    });
+    server.connections = 0;
+    server.tlsFailures = 0;
+    return server;
+}
+
+test('A STARTTLS failure on one MX does not downgrade the next MX to plaintext', async t => {
+    let first = brokenStartTls();
+    let second = new SMTPServer({ authOptional: true, logger: false });
+    await routeConnections(t, { '192.0.2.1': first, '192.0.2.2': second });
+    let sender = createSender(null, { ignoreTLS: false });
+
+    let { err, host, secure } = await connectRouted(sender, routedMxList(2));
+    assert.ifError(err);
+    assert.equal(first.tlsFailures, 2);
+    assert.equal(first.connections, 3);
+    assert.equal(host, '192.0.2.2');
+    assert.equal(secure, true);
+});
