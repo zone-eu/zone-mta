@@ -52,7 +52,7 @@ module.exports.init = async app => {
 };
 ```
 
-The property `enabled` indicates if the plugin must be loaded or not. The value indicates the context where this plugins should be loaded, if you pass `true` then the plugin is loaded in _'receiver'_ context (eg. when accepting messages to the queue). To use also delivery hooks you should set the value as _'sender'_ or if you want to use hooks in both contexts, use an array of context strings. _'main'_ runs in the master process.
+The property `enabled` indicates if the plugin must be loaded or not, and in which context. A false value or an empty array disables the plugin. A context name loads it in that context only: _'receiver'_ accepts messages to the queue, _'sender'_ delivers them and _'main'_ runs in the master process. To use hooks in several contexts, use an array of context names. `true` or `'*'` loads the plugin in every context, and so does setting the plugin itself to `true` instead of an options object.
 
 ```json
 {

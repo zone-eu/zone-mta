@@ -12,10 +12,11 @@ module.exports.init = function(app, done) {
 
         urlparts.search = false;
         urlparts.query.transport = 'SMTP';
-        urlparts.auth = encodeURIComponent(auth.username || '') + ':' + encodeURIComponent(auth.password || '');
+        // url.format() encodes the credentials itself
+        urlparts.auth = (auth.username || '') + ':' + (auth.password || '');
 
         let returned = false;
-        let req = fetch(urllib.format(urlparts));
+        let req = fetch(urllib.format(urlparts), { timeout: app.config.timeout });
 
         req.on('data', () => false); // ignore response data
         req.once('error', err => {
@@ -24,8 +25,14 @@ module.exports.init = function(app, done) {
             }
             returned = true;
             // do not provide any details about the failure
-            err.message = new Error('Authentication failed');
-            err.responseCode = 535;
+            if (req.statusCode >= 400 && req.statusCode < 500) {
+                err.message = 'Authentication failed';
+                err.responseCode = 535;
+            } else {
+                // no answer or a server error, the credentials were not checked (RFC 4954)
+                err.message = 'Temporary authentication failure';
+                err.responseCode = 454;
+            }
             return next(err);
         });
         req.on('end', () => {
