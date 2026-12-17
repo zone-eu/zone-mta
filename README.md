@@ -130,6 +130,8 @@ You can define specific header values in the Sending Zone configuration with the
 }
 ```
 
+The headers are matched for messages from every interface, SMTP included, and are left in the delivered message. They are set by the client that submits the message, so only list headers that your clients are trusted to set. Before 3.13 `routingHeaders` matched only for messages submitted over the HTTP API, so a configuration that already lists them starts routing SMTP submissions after the upgrade. Changing them needs a restart.
+
 #### Routing based on sender domain name
 
 Use `senderDomains` option in the Zone config to define that all senders with a specific From domain name are routed through this Zone.
