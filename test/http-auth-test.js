@@ -45,6 +45,15 @@ test('Rejected credentials answer 535', async t => {
     assert.equal(err.message, 'Authentication failed');
 });
 
+test('A throttled or timed out backend gives 454, not 535', async t => {
+    for (const status of [408, 425, 429]) {
+        const server = await startServer(t, status, []);
+        const err = await authenticate(`http://127.0.0.1:${server.address().port}/auth`, 'user', 'secret');
+        assert.equal(err.responseCode, 454, `status ${status}`);
+        assert.equal(err.message, 'Temporary authentication failure');
+    }
+});
+
 test('A backend that fails or does not answer gives 454', async t => {
     const server = await startServer(t, 500, []);
     const url = `http://127.0.0.1:${server.address().port}/auth`;
