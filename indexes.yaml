@@ -48,6 +48,15 @@ indexes:
       expires: 1
     expireAfterSeconds: 0
 
+- collection: blacklist
+  key: collection
+  index:
+    name: blacklist_address_domain
+    key:
+      address: 1
+      domain: 1
+    unique: true
+
 - collection: false # from variable based on .key
   key: collection
   index:

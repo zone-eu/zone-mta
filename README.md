@@ -580,7 +580,7 @@ Until the master or a receiver process has loaded its plugins, the list holds `p
 A plugin reports a component with `app.setReady(name, ready, reason)`, from any process. A plugin that never reports does not hold readiness back. Reports of a process are forgotten when it exits.
 #### Blacklist
 
-To see the source addresses that are currently disabled for a recipient domain, make a GET HTTP call to _/blacklist_. Any instance lists the entries of every instance that shares the database.
+To see the source addresses that are currently disabled for a recipient domain, make a GET HTTP call to _/blacklist_. Entries are shared: an address blocked for a domain by one instance is blocked on every instance that shares the database (the others pick it up within 10 seconds), and `instanceId` tells which instance reported it.
 
 ```bash
 curl http://localhost:8080/blacklist
@@ -613,7 +613,7 @@ curl 'http://localhost:8080/blacklist?address=192.0.2.10'
 
 #### Delete entries from Blacklist
 
-An entry ends when `blacklist.ttl` runs out, or when it is deleted. `DELETE /blacklist` takes the same filters as the list, from the query or a JSON body, and deletes every entry that matches. Without a filter it deletes the whole blacklist.
+An entry ends when `blacklist.ttl` runs out, or when it is deleted. `DELETE /blacklist` takes the same filters as the list, from the query or a JSON body, and deletes every entry that matches. A request without a usable filter is refused with `400`, so a misspelled filter can not clear the list; add `all=true` to delete every entry.
 
 ```bash
 curl -XDELETE 'http://localhost:8080/blacklist?address=192.0.2.10&domain=example.com'
