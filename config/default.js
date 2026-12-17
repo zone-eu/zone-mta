@@ -194,7 +194,7 @@ module.exports = {
             },
             disableInterfaces: ['forwarder'], // do not bounce messages from this interface
             sendingZone: 'bounces',
-            // X-<appName>-Queue-ID and X-<appName>-Sender in the delivery report, without spaces or colons
+            // X-<appName>-Queue-ID and X-<appName>-Sender in the delivery report: letters, digits and hyphens
             appName: 'ZoneMTA',
 
             // Send a warning email about delayed delivery
@@ -279,9 +279,6 @@ module.exports = {
         // SMTP relay server that accepts messages for the outgoing queue
         feeder: {
             enabled: true,
-
-            // name in the SMTP greeting, "220 <hostname> ESMTP Welcome to <name>", the interface key if not set
-            name: 'ZoneMTA',
 
             // should it use HAProxy PROXY protocol?
             useProxy: false,

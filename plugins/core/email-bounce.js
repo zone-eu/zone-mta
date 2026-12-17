@@ -26,20 +26,21 @@ function getBounceSubject(bounce, isDelayed) {
 
 // The enhanced status code of the reply (RFC 3463), when its class matches the outcome
 function getStatusCode(bounce, isDelayed) {
-    let match = (bounce.response || '').toString().match(/^[45]\d\d[ -]([45])\.(\d{1,3})\.(\d{1,3})(?=[\s.,;]|$)/);
+    // RFC 3464 section 2.3.4: no leading zeros in the numeric fields, a malformed code falls back
+    let match = (bounce.response || '').toString().match(/^[45]\d\d[ -]([45])\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?=[\s.,;]|$)/);
     let statusClass = isDelayed ? '4' : '5';
     return match && match[1] === statusClass ? match.slice(1).join('.') : statusClass + '.0.0';
 }
 
 module.exports.title = 'Email Bounce Notification';
 module.exports.init = function (app, done) {
-    // appName goes into the X-<appName>-Queue-ID and X-<appName>-Sender fields, so it has to be a
-    // valid field name (RFC 5322): printable ASCII with no space or colon
+    // appName goes into the X-<appName>-Queue-ID and X-<appName>-Sender fields of the delivery
+    // report, so it is held to letters, digits and hyphens
     const getAppName = (value, where) => {
         if (value === undefined) {
             return false;
         }
-        if (/^[\x21-\x39\x3b-\x7e]+$/.test(value)) {
+        if (typeof value === 'string' && /^[A-Za-z0-9-]+$/.test(value)) {
             return value;
         }
         app.logger.warn('Bounce', '%s %s is not a valid header field name, ignoring it', where, JSON.stringify(value));
@@ -77,7 +78,9 @@ module.exports.init = function (app, done) {
         let rootNode = new MimeNode('multipart/report; report-type=delivery-status');
 
         // format Mailer Daemon address
-        let fromAddress = rootNode._convertAddresses(rootNode._parseAddresses(from)).replace(/\[HOSTNAME\]/gi, bounce.returnPathDomain || bounce.name || os.hostname());
+        let fromAddress = rootNode
+            ._convertAddresses(rootNode._parseAddresses(from))
+            .replace(/\[HOSTNAME\]/gi, bounce.returnPathDomain || bounce.name || os.hostname());
 
         rootNode.setHeader('From', fromAddress);
         rootNode.setHeader('To', to);

@@ -192,6 +192,12 @@ test('Email bounce reports the enhanced status code of the reply when its class 
     assert.equal(await status('queue:bounce', 'Network error when connecting to MX server'), '5.0.0');
     assert.equal(await status('queue:bounce', '550 4.7.1 Try again'), '5.0.0');
     assert.equal(await status('queue:delayed', '421 Service not available'), '4.0.0');
+
+    // RFC 3464 forbids leading zeros in the numeric fields, so a malformed code falls back too
+    assert.equal(await status('queue:bounce', '550 5.01.01 invalid'), '5.0.0');
+    assert.equal(await status('queue:bounce', '550 5.1.01 invalid'), '5.0.0');
+    assert.equal(await status('queue:bounce', '550 5.10.100 valid'), '5.10.100');
+    assert.equal(await status('queue:bounce', '550 5.0.0 valid'), '5.0.0');
 });
 
 test('Email bounce names its delivery-status fields after appName, per zone when set there', async () => {
@@ -238,12 +244,12 @@ test('Email bounce names its delivery-status fields after appName, per zone when
     assert.match(result.message, /^X-App1-Sender: rfc822; sender@example\.com$/m);
     assert.equal(result.warnings.length, 0);
 
-    const zoneConfig = { zone1: { appName: 'App.2' }, zone2: { disabled: true, appName: 'App3' }, zone3: {} };
-    assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone1')).fieldName, 'App.2');
+    const zoneConfig = { zone1: { appName: 'App-2' }, zone2: { disabled: true, appName: 'App3' }, zone3: {} };
+    assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone1')).fieldName, 'App-2');
     assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone2')).fieldName, 'App1');
     assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone3')).fieldName, 'App1');
 
-    for (let appName of ['App 1', 'App:1', '']) {
+    for (let appName of ['App 1', 'App:1', '', 'App.2', 'App@x', 'App(1)', 'App;1']) {
         result = await render({ appName });
         assert.equal(result.fieldName, 'ZoneMTA', appName);
         assert.equal(result.warnings.length, 1, appName);
