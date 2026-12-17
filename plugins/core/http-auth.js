@@ -3,8 +3,11 @@
 const fetch = require('nodemailer/lib/fetch');
 const urllib = require('url');
 
+// 4xx replies that say "try again later" rather than "wrong credentials"
+const TEMPORARY_CLIENT_ERRORS = new Set([408, 425, 429]);
+
 module.exports.title = 'HTTP Basic Authorization';
-module.exports.init = function(app, done) {
+module.exports.init = function (app, done) {
     // Listen for AUTH command
     // Make a Authorization:Basic call against an HTTP URL to authenticate an user
     app.addHook('smtp:auth', (auth, session, next) => {
@@ -25,11 +28,11 @@ module.exports.init = function(app, done) {
             }
             returned = true;
             // do not provide any details about the failure
-            if (req.statusCode >= 400 && req.statusCode < 500) {
+            if (req.statusCode >= 400 && req.statusCode < 500 && !TEMPORARY_CLIENT_ERRORS.has(req.statusCode)) {
                 err.message = 'Authentication failed';
                 err.responseCode = 535;
             } else {
-                // no answer or a server error, the credentials were not checked (RFC 4954)
+                // no answer, a server error or throttling: the credentials were not checked (RFC 4954)
                 err.message = 'Temporary authentication failure';
                 err.responseCode = 454;
             }
