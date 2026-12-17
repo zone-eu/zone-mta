@@ -465,3 +465,40 @@ test('Try at most 20 MX addresses in one delivery attempt', async t => {
     assert.equal(err.responseCode, 421);
     assert.equal(err.temporary, true);
 });
+
+test('Defer when every MX refuses the session and one of them only temporarily', async t => {
+    let first = greet('421 4.3.2 Service not available, try again later');
+    let second = greet('554 5.3.2 mx2.example.com is not accepting mail');
+    await routeConnections(t, { '192.0.2.1': first, '192.0.2.2': second });
+    let sender = createSender(null);
+
+    let { err } = await connectRouted(sender, routedMxList(2));
+    assert.equal(first.connections, 1);
+    assert.equal(second.connections, 1);
+    assert.equal(err.responseCode, 421);
+    assert.equal(err.temporary, true);
+    assert.equal(err.category, 'network');
+});
+
+test('Reject when every MX refuses the session permanently', async t => {
+    let first = greet('554 5.3.2 mx1.example.com is not accepting mail');
+    let second = greet('554 5.3.2 mx2.example.com is not accepting mail');
+    await routeConnections(t, { '192.0.2.1': first, '192.0.2.2': second });
+    let sender = createSender(null);
+
+    let { err } = await connectRouted(sender, routedMxList(2));
+    assert.equal(err.responseCode, 554);
+    assert.match(err.response, /mx2\.example\.com/);
+    assert.equal(err.temporary, false);
+});
+
+test('A refusal about the sending address still wins over a temporary one', async t => {
+    let first = greet('421 4.3.2 Service not available, try again later');
+    let second = greet('554 5.7.1 Service unavailable; Client host [192.0.2.1] blocked using zen.spamhaus.org');
+    await routeConnections(t, { '192.0.2.1': first, '192.0.2.2': second });
+    let sender = createSender(null);
+
+    let { err } = await connectRouted(sender, routedMxList(2));
+    assert.match(err.response, /spamhaus/);
+    assert.equal(err.category, undefined);
+});
