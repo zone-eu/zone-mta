@@ -193,3 +193,63 @@ test('Email bounce reports the enhanced status code of the reply when its class 
     assert.equal(await status('queue:bounce', '550 4.7.1 Try again'), '5.0.0');
     assert.equal(await status('queue:delayed', '421 Service not available'), '4.0.0');
 });
+
+test('Email bounce names its delivery-status fields after appName, per zone when set there', async () => {
+    const render = (pluginConfig, zone) =>
+        new Promise((resolve, reject) => {
+            const app = createApp();
+            Object.assign(app.config, pluginConfig);
+            const warnings = [];
+            app.logger.warn = (...args) => warnings.push(args);
+            emailBounce.init(app, () => {});
+
+            const bounce = {
+                id: 'message-id',
+                sessionId: 'session-id',
+                zone: zone || 'default',
+                from: 'sender@example.com',
+                to: [{ address: 'failed@example.com' }],
+                seq: '001',
+                headers: createHeaders(),
+                name: 'mx.example.com',
+                arrivalDate: new Date('2026-03-25T10:00:00Z').toISOString(),
+                response: '550 5.1.1 No such user'
+            };
+            const maildrop = {
+                add(envelope, stream, callback) {
+                    const chunks = [];
+                    stream.on('data', chunk => chunks.push(chunk));
+                    stream.on('error', reject);
+                    stream.on('end', () => {
+                        const message = Buffer.concat(chunks).toString();
+                        resolve({ fieldName: (message.match(/^X-(.+)-Queue-ID: message-id$/m) || [])[1], message, warnings });
+                        callback();
+                    });
+                }
+            };
+            app.hooks.get('queue:bounce')(bounce, maildrop, err => err && reject(err));
+        });
+
+    let result = await render({});
+    assert.equal(result.fieldName, 'ZoneMTA');
+
+    result = await render({ appName: 'App1' });
+    assert.equal(result.fieldName, 'App1');
+    assert.match(result.message, /^X-App1-Sender: rfc822; sender@example\.com$/m);
+    assert.equal(result.warnings.length, 0);
+
+    const zoneConfig = { zone1: { appName: 'App.2' }, zone2: { disabled: true, appName: 'App3' }, zone3: {} };
+    assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone1')).fieldName, 'App.2');
+    assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone2')).fieldName, 'App1');
+    assert.equal((await render({ appName: 'App1', zoneConfig }, 'zone3')).fieldName, 'App1');
+
+    for (let appName of ['App 1', 'App:1', '']) {
+        result = await render({ appName });
+        assert.equal(result.fieldName, 'ZoneMTA', appName);
+        assert.equal(result.warnings.length, 1, appName);
+    }
+
+    result = await render({ appName: 'App1', zoneConfig: { zone1: { appName: 'App 2' } } }, 'zone1');
+    assert.equal(result.fieldName, 'App1');
+    assert.equal(result.warnings.length, 1);
+});
