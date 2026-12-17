@@ -29,6 +29,11 @@ test('DEFER carries the names the bounce plugin reports', async t => {
         assert.equal(defer({ zoneAddressIPv4: ipv4, zoneAddressIPv6: ipv6 }, { preferIPv6: true }).name, 'mta6.example.com');
     });
 
+    await t.test('IPv6 preferred without an IPv6 pool address: IPv4, not the placeholder named after the machine', () => {
+        const placeholder = { address: '::', name: 'machine.local' };
+        assert.equal(defer({ zoneAddressIPv4: ipv4, zoneAddressIPv6: placeholder }, { preferIPv6: true }).name, 'mta4.example.com');
+    });
+
     await t.test('connected: the name used in EHLO', () => {
         assert.equal(defer({ zoneAddressIPv4: ipv4, zoneAddressIPv6: ipv6, localHostname: 'ehlo.example.com' }).name, 'ehlo.example.com');
     });
