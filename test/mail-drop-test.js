@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const log = require('npmlog');
+const config = require('@zone-eu/wild-config');
 const PluginHandler = require('@zone-eu/wild-plugins');
 const plugins = require('../lib/plugins');
 const MailDrop = require('../lib/mail-drop');
@@ -40,6 +41,9 @@ function createQueue() {
             setImmediate(callback);
         },
         setMeta(id, envelope, callback) {
+            setImmediate(callback);
+        },
+        push(id, envelope, callback) {
             setImmediate(callback);
         }
     };
@@ -162,6 +166,18 @@ test('Error emitted after the MIME node limit does not throw', (_t, finishTest) 
         assert.ok(!result.stalled, 'message stream was not consumed to the end');
         assert.ok(!result.thrown, 'uncaught exception: ' + result.thrown);
         assert.equal(result.err && result.err.code, 'EMAXLEN');
+        finishTest();
+    });
+});
+
+test('Message over the default MIME node limit is accepted with a higher maxChildNodes', (_t, finishTest) => {
+    let maxChildNodes = config.queue.maxChildNodes;
+    config.queue.maxChildNodes = 2000;
+    runDrop([], 30 * 1024 * 1024, false, result => {
+        config.queue.maxChildNodes = maxChildNodes;
+        assert.ok(!result.stalled, 'message stream was not consumed to the end');
+        assert.ok(!result.thrown, 'uncaught exception: ' + result.thrown);
+        assert.ifError(result.err);
         finishTest();
     });
 });

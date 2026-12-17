@@ -46,6 +46,9 @@ module.exports = {
         // Collection name for GridFS storage
         gfs: 'mail',
 
+        // Maximum number of MIME parts in a message, a message with more is rejected
+        maxChildNodes: 1000,
+
         // Collection name for the queue
         collection: 'zone-queue',
 
