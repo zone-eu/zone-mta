@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const net = require('net');
+const pathlib = require('path');
+const { execFileSync } = require('child_process');
 const { SMTPServer } = require('smtp-server');
 
 const bounces = require('../lib/bounces');
@@ -544,4 +546,19 @@ test('MTA-STS is not checked against the relay host of a zone', () => {
     assert.deepEqual(sender.getMtaStsOptions({ domain: 'gmail.com' }, true), { enabled: false });
     assert.equal(sender.getMtaStsOptions({ domain: 'gmail.com' }, false), sender.mtaStsHandler);
     assert.deepEqual(sender.getMtaStsOptions({ domain: 'gmail.com', skipSTS: true }, false), { enabled: false });
+});
+
+test('The empty queue poll interval is read as a whole number of milliseconds', () => {
+    const pollInterval = value =>
+        execFileSync(process.execPath, ['-e', "process.stdout.write(JSON.stringify(require('./lib/sender').emptyQueuePollInterval))"], {
+            cwd: pathlib.join(__dirname, '..'),
+            env: { ...process.env, NODE_ENV: 'test', APPCONF_queue_emptyQueuePollInterval: value },
+            stdio: ['ignore', 'pipe', 'ignore']
+        }).toString();
+
+    // environment values arrive as text
+    assert.strictEqual(pollInterval('250'), '250');
+    for (const value of ['1s', '-5', '0', '2.5']) {
+        assert.strictEqual(pollInterval(value), '1000', `value ${value}`);
+    }
 });

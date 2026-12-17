@@ -2,7 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { toInteger, toIntegerList, toBoolean, toText } = require('../lib/config-values');
+const log = require('npmlog');
+const { toInteger, toIntegerList, integerSetting, toBoolean, toText } = require('../lib/config-values');
 
 test('toInteger keeps valid whole numbers and numeric strings', () => {
     assert.equal(toInteger(5000, 1), 5000);
@@ -33,6 +34,24 @@ test('toIntegerList falls back to the default when any entry is unusable', () =>
     for (let value of [undefined, null, '', [], 'abc', '60000,', '60000,abc', [60000, 0], [60000, -1], [1.5], 60000, {}]) {
         assert.equal(toIntegerList(value, false), false, `value ${JSON.stringify(value)}`);
     }
+});
+
+test('integerSetting warns about a value that is set but unusable', t => {
+    const warnings = [];
+    t.mock.method(log, 'warn', (...args) => warnings.push(args));
+
+    assert.equal(integerSetting('queue.example', '5000', 7), 5000);
+    assert.equal(integerSetting('queue.example', 0, 7, { min: 0 }), 0);
+    assert.equal(integerSetting('queue.example', undefined, 7), 7);
+    assert.equal(integerSetting('queue.example', '', 7), 7);
+    assert.equal(warnings.length, 0);
+
+    for (let value of ['5s', -1, 0, 1.5, 'abc']) {
+        assert.equal(integerSetting('queue.example', value, 7), 7, `value ${JSON.stringify(value)}`);
+    }
+    assert.equal(warnings.length, 5);
+    assert.match(warnings[0][1], /Invalid value/);
+    assert.deepEqual(warnings[0].slice(2), ['"5s"', 'queue.example', 7]);
 });
 
 test('toBoolean reads booleans and their text forms', () => {
