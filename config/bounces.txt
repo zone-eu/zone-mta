@@ -8,7 +8,8 @@
 # This file will be cached after ZoneMTA is started, so in order to reload the rules, send a SIGHUP signal to the master process
 
 #550-"JunkMail rejected - [hostname] [11.2.3.4]:24706 is in an RBL: Blocked - see https://www.spamcop.net/bl.shtml?1.2.3.4"
-^5\d\d.*www\.spamcop\.net,defer,blacklist,Sender IP blacklisted
+#550 ... see http://spamcop.net/bl.shtml?1.2.3.4 (with or without www, http or https)
+^5\d\d.*\bspamcop\.net,defer,blacklist,Sender IP blacklisted
 
 #550-Your message was rejected by this user and was not delivered -  mips space
 ^550[ \-].*Your message was rejected by this user and was not delivered,defer,blacklist,Sender IP blacklisted
@@ -336,6 +337,9 @@ IPTS04,defer,spam,temporarily deferred due to user complaints
 ^550[ \-]+5\.1\.1\s+.*does not exist,reject,recipient,The email account does not exist
 ^552[ \-]+5\.7\.0\s+.*potential security issue,reject,virus,Message contains suspicious content
 ^550[ \-]+5\.7\.\d+\s+.*due to domain's DMARC policy,reject,dmarc,Message rejected due to DMARC policy
+
+# 550 5.7.509 Access denied, sending domain [EXAMPLE.ORG] does not pass DMARC verification and has a DMARC policy of reject (Outlook)
+^550[ \-]+5\.7\.509\b.*DMARC,reject,dmarc,Message rejected due to DMARC policy
 
 # Orange error messages
 

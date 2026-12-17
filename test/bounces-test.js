@@ -44,3 +44,21 @@ test('Classify a rejection that arrives with a leading newline', () => {
     assert.equal(bounce.action, 'defer');
     assert.equal(bounce.category, 'blacklist');
 });
+
+test('Classify spamcop listings without www as a blacklist', () => {
+    for (let response of [
+        '550 JunkMail rejected - mx [192.0.2.1]:24706 is in an RBL: Blocked - see http://spamcop.net/bl.shtml?192.0.2.1',
+        '554 Rejected - see https://spamcop.net/bl.shtml?192.0.2.1',
+        '550 Blocked - see https://www.spamcop.net/bl.shtml?192.0.2.1'
+    ]) {
+        let result = bounces.check(response);
+        assert.equal(result.action, 'defer', response);
+        assert.equal(result.category, 'blacklist', response);
+    }
+});
+
+test('Classify the Outlook DMARC rejection as dmarc', () => {
+    let result = bounces.check('550 5.7.509 Access denied, sending domain [EXAMPLE.ORG] does not pass DMARC verification and has a DMARC policy of reject.');
+    assert.equal(result.action, 'reject');
+    assert.equal(result.category, 'dmarc');
+});
