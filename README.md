@@ -183,13 +183,18 @@ If the message hard bounces (or after too many retries for soft bounces) a bounc
 
 A deferred delivery is retried on the schedule in `queue.deferTimes`. Each entry is the wait before one retry, so the number of entries is the number of retries and their sum is how long a delivery is retried before it is bounced, about 48 hours by default. This is the normal path: a delivery is either accepted by the MX or bounced once its schedule runs out.
 
-`queue.maxQueueTime`, 30 days by default, is the safety net for deliveries that never get that far, for example in a zone without a working sender. The garbage collector bounces and removes any delivery queued longer than that. The bounce reports status 5.4.7 (delivery time expired). Set `queue.bounceExpired` to `false` to remove expired deliveries without a bounce, as older versions did; a delivery that already failed for good still gets the bounce it is waiting for. Keep it longer than the `deferTimes` schedule, otherwise deliveries expire before their last retry; ZoneMTA warns about such a zone at startup. A `maxQueueTime` of `0` disables expiry, globally or for one zone.
-
-A delivery that failed for good, rejected by the MX, out of retries or expired, stays queued until its bounce is queued, so a bounce is not lost when the queue is briefly unavailable; whoever picks the delivery up next only retries the bounce. `queue.bounceRetryTime`, 24 hours by default, caps that: a delivery whose bounce still cannot be queued that long after it failed is removed without a bounce, and ZoneMTA logs it. This applies in every zone, also where `maxQueueTime` is `0`.
+`queue.maxQueueTime`, 30 days by default, is the safety net for deliveries that never get that far, for example in a zone without a working sender. The garbage collector bounces and removes any delivery queued longer than that, the bounce reports status 5.4.7 (delivery time expired). Keep it longer than the `deferTimes` schedule, otherwise deliveries expire before their last retry; ZoneMTA warns about such a zone at startup. A `maxQueueTime` of `0` disables expiry, globally or for one zone. Set `queue.bounceExpired` to `false` to remove expired deliveries without a bounce, as older versions did.
 
 Both are global settings under `queue`, and each Sending Zone can override either of them with the same key in its own section, `deferTimes` or `maxQueueTime`. A plugin can also set `deferTimes` on a delivery in the `sender:fetch` or `sender:responseError` hook, for example per recipient domain or per error; that schedule is used instead of the zone's.
 
 Set through the environment or the command line, a `deferTimes` list is comma separated text, for example `APPCONF_queue_deferTimes=60000,300000,900000`. Every `deferTimes` entry must be a positive whole number of milliseconds and `maxQueueTime` a whole number of milliseconds or `0`; ZoneMTA warns about an unusable value and uses the default instead, the global setting for a zone and the built-in default for the global one.
+
+A delivery that failed for good, rejected by the MX, out of retries or expired, stays queued until its bounce is queued, so a bounce is not lost when the queue is briefly unavailable; whoever picks the delivery up next only retries the bounce, it is never delivered again. The DSN to the sender is queued only once, even if another `queue:bounce` hook fails and the bounce is retried. `queue.bounceRetryTime`, 24 hours by default, caps the retries: a delivery whose bounce still cannot be queued that long after it failed is removed without a bounce, and ZoneMTA logs it. This applies in every zone, also where `maxQueueTime` is `0`. A delivery that already failed and waits for its bounce gets it even when `bounceExpired` is off.
+
+#### Upgrading to a version that bounces expired deliveries
+
+-   **A burst of DSNs on the first run.** Older versions removed expired deliveries silently. After the upgrade the garbage collector bounces every delivery already queued longer than `maxQueueTime`, so a queue with a backlog of old mail sends a burst of DSNs to their senders within the first minutes. To avoid it, set `queue.bounceExpired: false` before upgrading, let the backlog expire, and turn it back on later if you want the bounces.
+-   **Upgrade all instances sharing a MongoDB queue together.** A delivery waiting for its bounce is marked with `_bounce` in the queue. Older instances do not know the marker and pick such a delivery up as a normal one, so they would try to deliver mail that already failed for good. Do not run old and new instances on the same queue at the same time.
 
 ### Blacklist back-off
 
@@ -817,6 +822,7 @@ Queue entries. Each recipient has a separate queue entry.
 -   `lockTime`: when message processing started
 -   `queued`: The message will not be processed for delivery until this time
 -   `created`: the time the queue entry was added
+-   `_bounce`: set once the delivery failed for good and only its bounce is left: `category`, `response`, `time` (when it failed) and `dsn` (queue ID of the DSN, once it is queued)
 
 ### Content storage collection
 
