@@ -562,7 +562,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(values.length, 3 * 11);
     });
 
-    await t.test('Garbage collection reclaims the deliveries of an instance that is gone', async () => {
+    await t.test('Garbage collection reclaims the deliveries of an instance that is gone', async t => {
         const instances = db.senderDb.collection(options.collection + '.instances');
         const own = await instances.findOne({ _id: options.instanceId });
         assert.ok(Date.now() - own.seen.getTime() < 60 * 1000);
@@ -571,7 +571,8 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await instances.insertMany([
             { _id: 'gone', seen: longAgo },
             { _id: 'alive', seen: new Date() },
-            { _id: 'returned', seen: longAgo }
+            { _id: 'returned', seen: longAgo },
+            { _id: 'dying', seen: longAgo }
         ]);
         const rows = await deliveries.insertMany([
             { id: 'reclaim', seq: '001', assigned: 'gone', locked: true, lockTime: longAgo.getTime() },
@@ -579,25 +580,79 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
             { id: 'reclaim', seq: '003', assigned: 'alive', locked: true, lockTime: longAgo.getTime() },
             { id: 'reclaim', seq: '004', assigned: 'alive', locked: false, lockTime: 0 },
             // locked again by an instance that came back before its heartbeat was refreshed
-            { id: 'reclaim', seq: '005', assigned: 'returned', locked: true, lockTime: Date.now() }
+            { id: 'reclaim', seq: '005', assigned: 'returned', locked: true, lockTime: Date.now() },
+            // locked shortly before its instance went away
+            { id: 'reclaim', seq: '006', assigned: 'dying', locked: true, lockTime: Date.now() },
+            { id: 'reclaim', seq: '007', assigned: 'dying', locked: false, lockTime: 0 }
         ]);
-
-        await queue.clearGarbage();
-
         const state = async seq => {
             const row = await deliveries.findOne({ _id: rows.insertedIds[Number(seq) - 1] });
             return [row.assigned, row.locked];
         };
+        t.after(async () => {
+            queue.reclaimGoneInstances = false;
+            await deliveries.deleteMany({ id: 'reclaim' });
+            await instances.deleteMany({ _id: { $in: ['gone', 'alive', 'returned', 'dying'] } });
+        });
+
+        // off unless enabled
+        assert.equal(queue.reclaimGoneInstances, false);
+        await queue.clearGarbage();
+        assert.deepEqual(await state('002'), ['gone', false]);
+        assert.ok(await instances.findOne({ _id: 'gone' }));
+
+        queue.reclaimGoneInstances = true;
+        // a host whose clock is 7 minutes ahead does not take a live instance for gone
+        t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 7 * 60 * 1000 });
+        try {
+            await queue.reclaimGoneOwners();
+        } finally {
+            t.mock.timers.reset();
+        }
         assert.deepEqual(await state('001'), ['no', false]);
         assert.deepEqual(await state('002'), ['no', false]);
         assert.deepEqual(await state('003'), ['alive', true]);
         assert.deepEqual(await state('004'), ['alive', false]);
         assert.deepEqual(await state('005'), ['returned', true]);
+        assert.deepEqual(await state('006'), ['dying', true]);
+        assert.deepEqual(await state('007'), ['no', false]);
         assert.equal(await instances.findOne({ _id: 'gone' }), null);
         assert.ok(await instances.findOne({ _id: 'alive' }));
+        // kept while a lock of its own is left, so a later pass can still reclaim it
+        assert.ok(await instances.findOne({ _id: 'dying' }));
 
-        await deliveries.deleteMany({ id: 'reclaim' });
-        await instances.deleteMany({ _id: { $in: ['alive', 'returned'] } });
+        await deliveries.updateOne({ _id: rows.insertedIds[5] }, { $set: { lockTime: longAgo.getTime() } });
+        await queue.clearGarbage();
+        assert.deepEqual(await state('006'), ['no', false]);
+        assert.equal(await instances.findOne({ _id: 'dying' }), null);
+    });
+
+    await t.test('A failed reclaim does not stop the rest of garbage collection', async t => {
+        t.mock.method(queue, 'reclaimGoneOwners', async () => {
+            throw new Error('reclaim failed');
+        });
+        const { insertedId } = await deliveries.insertOne({
+            id: 'expiredlock',
+            seq: '001',
+            assigned: options.instanceId,
+            locked: true,
+            lockTime: Date.now() - 2 * 60 * 60 * 1000
+        });
+        await queue.clearGarbage();
+        assert.equal((await deliveries.findOne({ _id: insertedId })).locked, false);
+        await deliveries.deleteOne({ _id: insertedId });
+    });
+
+    await t.test('The reclaim settings are read from text and checked', () => {
+        const settings = value => {
+            const other = new MailQueue({ reclaimGoneInstances: value.enabled, reclaimGoneInstancesAfter: value.after });
+            return [other.reclaimGoneInstances, other.reclaimGoneInstancesAfter];
+        };
+        assert.deepEqual(settings({}), [false, 5 * 60 * 1000]);
+        assert.deepEqual(settings({ enabled: 'true', after: '600000' }), [true, 600000]);
+        // shorter than two heartbeats would take a live instance for gone
+        assert.deepEqual(settings({ enabled: true, after: 60000 }), [true, 5 * 60 * 1000]);
+        assert.deepEqual(settings({ enabled: 'off', after: 'soon' }), [false, 5 * 60 * 1000]);
     });
 
     await t.test('A deferred delivery stays with its instance unless any instance may retry it', async () => {

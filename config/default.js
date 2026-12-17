@@ -71,6 +71,12 @@ module.exports = {
         // default zone for any other mail not specified by zone
         defaultZone: 'default',
 
+        // hand the deliveries of an instance that stopped writing heartbeats back to the shared
+        // queue, for instanceIds that never come back (a scaled down StatefulSet, a replaced host)
+        reclaimGoneInstances: false,
+        // how long (ms) an instance has to be silent to be taken for gone, at least 2 minutes
+        reclaimGoneInstancesAfter: 5 * 60 * 1000,
+
         // let any instance retry a deferred delivery instead of only the one that deferred it,
         // so the retry may go out from another instance's IP addresses. A zone can set its own
         retryFromAnyInstance: false,

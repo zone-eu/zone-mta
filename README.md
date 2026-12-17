@@ -283,6 +283,27 @@ queueServer: {
 
 Such an instance accepts mail over SMTP and the HTTP API, routes and queues it and runs garbage collection, but spawns no sender processes. Delivery instances keep the default `true` and pick up what the intake instances queue. Intake and delivery then scale on their own, and a slow or blocked delivery side does not cost intake capacity.
 
+#### Instances that are gone
+
+A delivery that an instance has locked or deferred stays with that instance: only that `instanceId` releases its locks and retries it. If an `instanceId` never comes back, for example after a StatefulSet was scaled down or a host was replaced under a new name, its deliveries stay in the queue until they expire.
+
+Every instance writes a heartbeat to the `<queue collection>.instances` collection once a minute, using the clock of the MongoDB server. With `reclaimGoneInstances: true` the garbage collector hands the deliveries of an instance whose heartbeat is older than `reclaimGoneInstancesAfter` (5 minutes by default, at least 2 minutes) back to the shared queue, where any instance picks them up. A delivery the gone instance locked less than `reclaimGoneInstancesAfter` ago is left alone until its lock is that old too, so an instance that comes back keeps the locks it has taken since.
+
+```javascript
+queue: {
+    reclaimGoneInstances: true,
+    reclaimGoneInstancesAfter: 5 * 60 * 1000
+}
+```
+
+An instance that cannot reach MongoDB for longer than `reclaimGoneInstancesAfter` while it keeps delivering is taken for gone as well, and a delivery it had locked may then be delivered twice. Set `reclaimGoneInstancesAfter` longer than the database outages you expect.
+
+An instance that was already gone before the upgrade never wrote a heartbeat, so it is not reclaimed. Once you are sure that an `instanceId` will not come back, hand its deliveries back by hand in `mongosh`, with your queue collection and the old `instanceId`:
+
+```javascript
+db.getCollection('zone-queue').updateMany({ assigned: 'old-instance-id' }, { $set: { assigned: 'no', locked: false, lockTime: 0 } });
+```
+
 #### Retrying deferred deliveries from any instance
 
 A deferred delivery is retried by the instance that deferred it. With `retryFromAnyInstance: true` a delivery that was deferred `retryFromAnyInstanceAfter` times (default 3) on one instance is released to the shared queue, so whichever instance polls first makes the next attempt, from its own IP addresses. A greylisting response never counts towards the release, as greylisting expects the retry from the same address, and an instance that gets back a delivery it released tries another address of its pool first.
