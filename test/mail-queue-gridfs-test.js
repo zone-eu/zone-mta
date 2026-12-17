@@ -61,7 +61,9 @@ function fakeDb(state) {
         return {
             updateMany: async () => ({ modifiedCount: 0 }),
             find(query) {
-                let found = rows().filter(doc => match(doc, query)).map(doc => Object.assign({}, doc));
+                let found = rows()
+                    .filter(doc => match(doc, query))
+                    .map(doc => Object.assign({}, doc));
                 let i = 0;
                 return {
                     hasNext: async () => i < found.length,
@@ -128,7 +130,11 @@ let beating = () => new Date(Date.now() + 3 * MINUTE);
 test('collector removes the chunks of an upload that never produced a files document', (_t, finishTest) => {
     let state = {
         files: [],
-        chunks: [{ files_id: 'a', n: 0 }, { files_id: 'a', n: 1 }, { files_id: 'b', n: 0 }],
+        chunks: [
+            { files_id: 'a', n: 0 },
+            { files_id: 'a', n: 1 },
+            { files_id: 'b', n: 0 }
+        ],
         pending: [{ _id: 'a', state: 'writing', expires: dead() }]
     };
     let { queue } = makeQueue(state);
@@ -228,19 +234,28 @@ test('collector finishes a release with the deliveries it left behind', (_t, fin
         files: [{ _id: 'a', filename: 'message 1' }],
         chunks: [{ files_id: 'a', n: 0 }],
         pending: [{ _id: 'a', state: 'deleting', expires: dead() }],
-        queue: [{ id: '1', seq: '001' }, { id: '2', seq: '001' }]
+        queue: [
+            { id: '1', seq: '001' },
+            { id: '2', seq: '001' }
+        ]
     };
     let { queue, calls } = makeQueue(state, { collection: 'deliveries' });
 
-    queue.collectPendingGridfs().then(() => {
-        assert.deepEqual(state.queue.map(row => row.id), ['2']);
-        assert.equal(state.files.length, 0);
-        assert.equal(state.chunks.length, 0);
-        assert.equal(state.pending.length, 0);
-        let order = calls.filter(call => /^delete/.test(call.op)).map(entry => `${entry.op} ${entry.name}`);
-        assert.deepEqual(order, ['deleteOne mail.files', 'deleteMany deliveries', 'deleteMany mail.chunks', 'deleteOne mail.pending']);
-        finishTest();
-    }).catch(finishTest);
+    queue
+        .collectPendingGridfs()
+        .then(() => {
+            assert.deepEqual(
+                state.queue.map(row => row.id),
+                ['2']
+            );
+            assert.equal(state.files.length, 0);
+            assert.equal(state.chunks.length, 0);
+            assert.equal(state.pending.length, 0);
+            let order = calls.filter(call => /^delete/.test(call.op)).map(entry => `${entry.op} ${entry.name}`);
+            assert.deepEqual(order, ['deleteOne mail.files', 'deleteMany deliveries', 'deleteMany mail.chunks', 'deleteOne mail.pending']);
+            finishTest();
+        })
+        .catch(finishTest);
 });
 
 test('collector drops the marker of a delete that all but finished', (_t, finishTest) => {
@@ -300,7 +315,7 @@ function captureTimers() {
     };
 }
 
-test('a marker is born already carrying the moment it stops being anybody\'s', (_t, finishTest) => {
+test("a marker is born already carrying the moment it stops being anybody's", (_t, finishTest) => {
     let state = { files: [], chunks: [], pending: [] };
     let { db } = fakeDb(state);
     let timers = captureTimers();
@@ -360,22 +375,29 @@ test('a delayed upload heartbeat cannot stop the heartbeat of a delete that took
         return result;
     };
 
-    gridfsPending.markPending(db, GFS, 'a', 'writing', err => {
-        assert.ifError(err);
-        timers.tick();
-        gridfsPending.markPending(db, GFS, 'a', 'deleting', err => {
+    gridfsPending.markPending(
+        db,
+        GFS,
+        'a',
+        'writing',
+        err => {
             assert.ifError(err);
-            replies[0]({ matchedCount: 0 });
-            setImmediate(() => {
-                assert.equal(lost, 0);
-                timers.tick();
-                assert.equal(replies.length, 2, 'the new delete must still have a heartbeat');
-                gridfsPending.stopPending('a');
-                timers.restore();
-                finishTest();
+            timers.tick();
+            gridfsPending.markPending(db, GFS, 'a', 'deleting', err => {
+                assert.ifError(err);
+                replies[0]({ matchedCount: 0 });
+                setImmediate(() => {
+                    assert.equal(lost, 0);
+                    timers.tick();
+                    assert.equal(replies.length, 2, 'the new delete must still have a heartbeat');
+                    gridfsPending.stopPending('a');
+                    timers.restore();
+                    finishTest();
+                });
             });
-        });
-    }, () => lost++);
+        },
+        () => lost++
+    );
 });
 
 test('a beat never raises a marker somebody else took away', (_t, finishTest) => {
@@ -542,7 +564,10 @@ test('upload marks before the first chunk and hands the upload id back', (_t, fi
         // And it stays: a stored message that never reaches the queue belongs to nobody, and only
         // the caller knows when it does. The upload id comes back so it can say so.
         assert.equal(order.indexOf('deleteOne mail.pending'), -1);
-        assert.deepEqual(state.pending.map(row => row._id), ['files-1']);
+        assert.deepEqual(
+            state.pending.map(row => row._id),
+            ['files-1']
+        );
         assert.equal(filesId, 'files-1');
         finishTest();
     });
@@ -601,8 +626,14 @@ test('one failing marker does not cost the rest of the pass', (_t, finishTest) =
 
     queue.collectPendingGridfs().then(() => {
         // The failing one keeps its marker, so the next pass tries again rather than losing it.
-        assert.deepEqual(state.pending.map(row => row._id), ['bad']);
-        assert.deepEqual(state.chunks.map(row => row.files_id), ['bad']);
+        assert.deepEqual(
+            state.pending.map(row => row._id),
+            ['bad']
+        );
+        assert.deepEqual(
+            state.chunks.map(row => row.files_id),
+            ['bad']
+        );
         finishTest();
     });
 });
@@ -696,12 +727,15 @@ test('collector skips a marker renewed after the cursor read', (_t, finishTest) 
         }
         return result;
     };
-    queue.collectPendingGridfs().then(() => {
-        assert.equal(state.chunks.length, 1);
-        assert.equal(state.pending.length, 1);
-        assert.equal(calls.filter(call => /^delete/.test(call.op)).length, 0);
-        finishTest();
-    }).catch(finishTest);
+    queue
+        .collectPendingGridfs()
+        .then(() => {
+            assert.equal(state.chunks.length, 1);
+            assert.equal(state.pending.length, 1);
+            assert.equal(calls.filter(call => /^delete/.test(call.op)).length, 0);
+            finishTest();
+        })
+        .catch(finishTest);
 });
 
 test('a collection claim fences renewals and marker removal', (_t, finishTest) => {
@@ -709,24 +743,31 @@ test('a collection claim fences renewals and marker removal', (_t, finishTest) =
     let { db } = fakeDb(state);
     let timers = captureTimers();
     let lost = 0;
-    gridfsPending.markPending(db, GFS, 'a', 'writing', () => {
-        state.pending[0].collecting = 'collector';
-        let expires = state.pending[0].expires;
-        timers.tick();
-        setImmediate(() => {
-            assert.equal(lost, 1);
-            gridfsPending.renewPending(db, GFS, 'a', err => {
-                assert.ok(err);
-                gridfsPending.clearPending(db, GFS, 'a', err => {
+    gridfsPending.markPending(
+        db,
+        GFS,
+        'a',
+        'writing',
+        () => {
+            state.pending[0].collecting = 'collector';
+            let expires = state.pending[0].expires;
+            timers.tick();
+            setImmediate(() => {
+                assert.equal(lost, 1);
+                gridfsPending.renewPending(db, GFS, 'a', err => {
                     assert.ok(err);
-                    assert.equal(state.pending.length, 1);
-                    assert.equal(state.pending[0].expires, expires);
-                    timers.restore();
-                    finishTest();
+                    gridfsPending.clearPending(db, GFS, 'a', err => {
+                        assert.ok(err);
+                        assert.equal(state.pending.length, 1);
+                        assert.equal(state.pending[0].expires, expires);
+                        timers.restore();
+                        finishTest();
+                    });
                 });
             });
-        });
-    }, () => lost++);
+        },
+        () => lost++
+    );
 });
 
 for (let operation of ['chunks', 'files']) {
@@ -755,12 +796,15 @@ for (let operation of ['chunks', 'files']) {
             assert.equal(state.pending[0].state, 'deleting');
             state.pending[0].expires = dead();
             queue.mongodb.collection = collection;
-            queue.collectPendingGridfs().then(() => {
-                assert.equal(state.files.length, 0);
-                assert.equal(state.chunks.length, 0);
-                assert.equal(state.pending.length, 0);
-                finishTest();
-            }).catch(finishTest);
+            queue
+                .collectPendingGridfs()
+                .then(() => {
+                    assert.equal(state.files.length, 0);
+                    assert.equal(state.chunks.length, 0);
+                    assert.equal(state.pending.length, 0);
+                    finishTest();
+                })
+                .catch(finishTest);
         });
     });
 }
@@ -785,11 +829,13 @@ test('an upload claimed before finishing cannot report storage success', (_t, fi
 test('competing collectors only delete once', (_t, finishTest) => {
     let state = { files: [], chunks: [{ files_id: 'a' }], pending: [{ _id: 'a', state: 'writing', expires: dead() }] };
     let { queue, calls } = makeQueue(state);
-    Promise.all([queue.collectPendingGridfs(), queue.collectPendingGridfs()]).then(() => {
-        assert.equal(calls.filter(call => call.op === 'deleteMany').length, 1);
-        assert.equal(state.pending.length, 0);
-        finishTest();
-    }).catch(finishTest);
+    Promise.all([queue.collectPendingGridfs(), queue.collectPendingGridfs()])
+        .then(() => {
+            assert.equal(calls.filter(call => call.op === 'deleteMany').length, 1);
+            assert.equal(state.pending.length, 0);
+            finishTest();
+        })
+        .catch(finishTest);
 });
 
 test('an upload claimed during scanning cannot enqueue deliveries', (_t, finishTest) => {
@@ -802,15 +848,22 @@ test('an upload claimed during scanning cannot enqueue deliveries', (_t, finishT
     let inserted = false;
     queue.mongodb.collection = name => {
         let result = collection(name);
-        result.insertMany = () => { inserted = true; };
+        result.insertMany = () => {
+            inserted = true;
+        };
         return result;
     };
-    queue.push('message', { to: ['recipient@example.com'], headers: {} }, err => {
-        plugins.handler = originalHandler;
-        assert.ok(err);
-        assert.equal(inserted, false);
-        finishTest();
-    }, filesId);
+    queue.push(
+        'message',
+        { to: ['recipient@example.com'], headers: {} },
+        err => {
+            plugins.handler = originalHandler;
+            assert.ok(err);
+            assert.equal(inserted, false);
+            finishTest();
+        },
+        filesId
+    );
 });
 
 test('push refuses a body older than the intake limit', (_t, finishTest) => {
@@ -829,14 +882,19 @@ test('push refuses a body older than the intake limit', (_t, finishTest) => {
         };
         return result;
     };
-    queue.push('message', { to: ['recipient@example.com'], headers: {} }, err => {
-        plugins.handler = originalHandler;
-        assert.equal(err.name, 'IntakeTimeout');
-        assert.equal(err.responseCode, 451);
-        assert.equal(inserted, false);
-        assert.equal(calls.length, 0);
-        finishTest();
-    }, filesId);
+    queue.push(
+        'message',
+        { to: ['recipient@example.com'], headers: {} },
+        err => {
+            plugins.handler = originalHandler;
+            assert.equal(err.name, 'IntakeTimeout');
+            assert.equal(err.responseCode, 451);
+            assert.equal(inserted, false);
+            assert.equal(calls.length, 0);
+            finishTest();
+        },
+        filesId
+    );
 });
 
 test('an upload that outlives the intake limit is aborted and drained', (_t, finishTest) => {
@@ -934,7 +992,9 @@ test('release marks the body before removing the last delivery', (_t, finishTest
     };
     let { queue, calls } = makeQueue(state, { collection: 'deliveries' });
     let released;
-    queue.locks.release = lock => { released = lock; };
+    queue.locks.release = lock => {
+        released = lock;
+    };
     queue.releaseDelivery({ id: '1', seq: '001', _lock: 'lock' }, (err, removed) => {
         assert.ifError(err);
         assert.equal(removed, true);
@@ -955,7 +1015,9 @@ test('a failed release marker still removes the delivery and releases its lock',
     let state = { files: [{ _id: 'a', filename: 'message 1' }], chunks: [{ files_id: 'a' }], pending: [], queue: [{ id: '1', seq: '001' }] };
     let { queue } = makeQueue(state);
     let released = false;
-    queue.locks.release = () => { released = true; };
+    queue.locks.release = () => {
+        released = true;
+    };
     queue.markPending = (id, markerState, cb) => cb(new Error('marker failed'));
     queue.releaseDelivery({ id: '1', seq: '001' }, (err, removed) => {
         assert.ifError(err);
@@ -1003,12 +1065,15 @@ for (let failureAt of ['deleteOne', 'findOne']) {
             timers.tick();
             timers.restore();
             queue.mongodb.collection = collection;
-            queue.collectPendingGridfs().then(() => {
-                assert.equal(state.files.length, 0);
-                assert.equal(state.chunks.length, 0);
-                assert.equal(state.pending.length, 0);
-                finishTest();
-            }).catch(finishTest);
+            queue
+                .collectPendingGridfs()
+                .then(() => {
+                    assert.equal(state.files.length, 0);
+                    assert.equal(state.chunks.length, 0);
+                    assert.equal(state.pending.length, 0);
+                    finishTest();
+                })
+                .catch(finishTest);
         });
     });
 }
@@ -1018,7 +1083,10 @@ test('only the last release of a message writes a marker', (_t, finishTest) => {
         files: [{ _id: 'a', filename: 'message 1' }],
         chunks: [{ files_id: 'a' }],
         pending: [],
-        queue: [{ id: '1', seq: '001' }, { id: '1', seq: '002' }]
+        queue: [
+            { id: '1', seq: '001' },
+            { id: '1', seq: '002' }
+        ]
     };
     let { queue, calls } = makeQueue(state, { collection: 'deliveries' });
     let markerWrites = () => calls.filter(call => call.op === 'updateOne' && call.name === 'mail.pending').length;
@@ -1096,20 +1164,29 @@ test('age based collection keeps uploads within the intake limit and removes old
     let active = idAt(4);
     let orphan = idAt(60);
     let state = {
-        files: [{ _id: active, filename: 'message active' }, { _id: orphan, filename: 'message orphan' }],
-        chunks: [{ _id: idAt(3), files_id: active }, { _id: idAt(59), files_id: orphan }],
+        files: [
+            { _id: active, filename: 'message active' },
+            { _id: orphan, filename: 'message orphan' }
+        ],
+        chunks: [
+            { _id: idAt(3), files_id: active },
+            { _id: idAt(59), files_id: orphan }
+        ],
         pending: [{ _id: active, state: 'writing', expires: beating() }],
         queue: []
     };
     let { queue } = makeQueue(state);
-    queue.clearGarbage().then(() => {
-        assert.equal(state.files.length, 1);
-        assert.equal(state.chunks.length, 1);
-        assert.equal(state.pending.length, 1);
-        assert.equal(String(state.files[0]._id), String(active));
-        assert.equal(String(state.chunks[0].files_id), String(active));
-        finishTest();
-    }).catch(finishTest);
+    queue
+        .clearGarbage()
+        .then(() => {
+            assert.equal(state.files.length, 1);
+            assert.equal(state.chunks.length, 1);
+            assert.equal(state.pending.length, 1);
+            assert.equal(String(state.files[0]._id), String(active));
+            assert.equal(String(state.chunks[0].files_id), String(active));
+            finishTest();
+        })
+        .catch(finishTest);
 });
 
 test('queueing removes the upload marker', (_t, finishTest) => {
