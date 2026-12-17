@@ -20,6 +20,7 @@ const SMTPProxy = require('../lib/receiver/smtp-proxy');
 const SMTPInterface = require('../lib/smtp-interface');
 const Sender = require('../lib/sender');
 const Headers = require('@zone-eu/mailsplit').Headers;
+const { drainSenders } = require('../lib/child-shutdown');
 
 // A fake forked child: records what was sent over the IPC channel. throwOnSend and
 // callbackError cover the synchronous and asynchronous failure modes of ChildProcess.send().
@@ -276,4 +277,59 @@ test('Sender.sendBounceMessage() waits for the queue acknowledgement', () => {
     assert.equal(typeof commandCallback, 'function');
     commandCallback(null, true);
     assert.equal(callbackCalled, true);
+});
+
+test('drainSenders() closes every sender and waits for each to finish', () => {
+    let senders = new Set([makeSender(), makeSender(), makeSender()]);
+    [...senders][0].closed = true;
+    let busy = [...senders][1];
+    busy.activeSendOperations = 1;
+    let closed = [];
+    let done = 0;
+
+    drainSenders(
+        senders,
+        sender => {
+            closed.push(sender);
+            sender.close();
+        },
+        () => done++
+    );
+
+    assert.equal(closed.length, 2);
+    assert.equal(done, 0);
+
+    busy.activeSendOperations--;
+    busy._checkClosed();
+    assert.equal(done, 1);
+});
+
+test('drainSenders() with no senders is done at once', () => {
+    let done = 0;
+    drainSenders(
+        new Set(),
+        () => assert.fail('nothing to close'),
+        () => done++
+    );
+    assert.equal(done, 1);
+});
+
+test('SMTPProxy.close() finishes once every receiver has exited, even if server.close() never calls back', async () => {
+    let proxy = Object.create(SMTPProxy.prototype);
+    proxy.closing = false;
+    // a receiver that crashed never reports the sockets it was given, so server.close() hangs
+    proxy.server = { close: () => false };
+    let child = makeChild();
+    proxy.children = new Set([child]);
+
+    let closed = false;
+    proxy.close(() => {
+        closed = true;
+    });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(closed, false, 'still waiting while a receiver runs');
+
+    proxy.children.delete(child);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(closed, true);
 });

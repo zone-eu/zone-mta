@@ -24,6 +24,13 @@ function getBounceSubject(bounce, isDelayed) {
     return failedRecipient ? `Delivery Status Notification (${status}: ${failedRecipient})` : `Delivery Status Notification (${status})`;
 }
 
+// The enhanced status code of the reply (RFC 3463), when its class matches the outcome
+function getStatusCode(bounce, isDelayed) {
+    let match = (bounce.response || '').toString().match(/^[45]\d\d[ -]([45])\.(\d{1,3})\.(\d{1,3})(?=[\s.,;]|$)/);
+    let statusClass = isDelayed ? '4' : '5';
+    return match && match[1] === statusClass ? match.slice(1).join('.') : statusClass + '.0.0';
+}
+
 module.exports.title = 'Email Bounce Notification';
 module.exports.init = function (app, done) {
     // appName goes into the X-<appName>-Queue-ID and X-<appName>-Sender fields, so it has to be a
@@ -123,7 +130,7 @@ Arrival-Date: ${new Date(bounce.arrivalDate).toUTCString().replace(/GMT/, '+0000
 
 Final-Recipient: rfc822; ${failedRecipient}
 Action: ${isDelayed ? 'delayed' : 'failed'}
-Status: ${isDelayed ? '4.0.0' : '5.0.0'}
+Status: ${getStatusCode(bounce, isDelayed)}
 ` +
                     (bounce.mxHostname
                         ? `Remote-MTA: dns; ${bounce.mxHostname}
