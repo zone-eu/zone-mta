@@ -248,8 +248,8 @@ test('SMTP setup installs the rejection logger when the transcript is disabled',
     });
 });
 
-// Opens an SMTP session over a real socket and goes as far as the 354
-async function openDataSession(t, maildrop, maxSize) {
+// Opens an SMTP session over a real socket and goes as far as EHLO
+async function openSession(t, maildrop, maxSize) {
     let originalHandler = plugins.handler;
     plugins.handler = {
         runHooks(name, args, callback) {
@@ -299,10 +299,18 @@ async function openDataSession(t, maildrop, maxSize) {
     socket.on('error', () => false);
 
     await waitFor(/^220 /);
-    socket.write('EHLO client.example.com\r\nMAIL FROM:<sender@example.com>\r\nRCPT TO:<rcpt@example.net>\r\nDATA\r\n');
-    await waitFor(/\r\n354 /);
+    socket.write('EHLO client.example.com\r\n');
+    await waitFor(/\r\n250 /);
 
-    return { socket, waitFor, within, closed, received: () => received };
+    return { smtpInterface, socket, waitFor, within, closed, received: () => received };
+}
+
+// Opens an SMTP session over a real socket and goes as far as the 354
+async function openDataSession(t, maildrop, maxSize) {
+    let session = await openSession(t, maildrop, maxSize);
+    session.socket.write('MAIL FROM:<sender@example.com>\r\nRCPT TO:<rcpt@example.net>\r\nDATA\r\n');
+    await session.waitFor(/\r\n354 /);
+    return session;
 }
 
 function messageOfSize(lines) {
@@ -408,12 +416,7 @@ test('A store error that never reaches the size limiter still answers the client
 });
 
 test('Several errors on an oversized message drain it once', async t => {
-    let warnings = [];
-    let originalWarn = log.warn;
-    log.warn = (...args) => warnings.push(util.format(...args.slice(1)));
-    t.after(() => {
-        log.warn = originalWarn;
-    });
+    let entries = captureLogs.untilEnd(t);
 
     let { socket, within, closed } = await openDataSession(
         t,
@@ -432,7 +435,7 @@ test('Several errors on an oversized message drain it once', async t => {
 
     socket.write(messageOfSize(3 * 1024));
     await within(closed);
-    assert.strictEqual(warnings.filter(line => line.includes('DRAINLIMIT')).length, 1);
+    assert.strictEqual(entries.filter(entry => entry.message.includes('DRAINLIMIT')).length, 1);
 });
 
 function runHandleMessage(hookError, dropError, done) {
@@ -510,51 +513,7 @@ test('SMTP DATA keeps an error that carries its own response code', (_t, finishT
 });
 
 test('A closing SMTP interface answers new transactions with a temporary 421', async t => {
-    let originalHandler = plugins.handler;
-    plugins.handler = {
-        runHooks(name, args, callback) {
-            setImmediate(callback);
-        }
-    };
-    t.after(() => {
-        plugins.handler = originalHandler;
-    });
-
-    let smtpInterface = new SMTPInterface(
-        'feeder',
-        { name: 'feeder', hostname: 'localhost', logger: false, authentication: false, starttls: false, secure: false, maxSize: 1024 },
-        false
-    );
-    await new Promise((resolve, reject) => smtpInterface.setup(err => (err ? reject(err) : resolve())));
-    await new Promise(resolve => smtpInterface.server.listen(0, '127.0.0.1', resolve));
-    let socket = net.connect(smtpInterface.server.server.address().port, '127.0.0.1');
-    t.after(() => {
-        socket.destroy();
-        smtpInterface.server.close();
-    });
-
-    let received = '';
-    socket.on('data', chunk => {
-        received += chunk;
-    });
-    socket.on('error', () => false);
-    let timeout;
-    let deadline = new Promise((resolve, reject) => {
-        timeout = setTimeout(() => reject(new Error('No reply: ' + received.trim().split('\r\n').slice(-1)[0])), 5000);
-    });
-    t.after(() => clearTimeout(timeout));
-    let waitFor = pattern =>
-        Promise.race([
-            new Promise(resolve => {
-                let check = () => (pattern.test(received) ? resolve() : socket.once('data', () => setImmediate(check)));
-                check();
-            }),
-            deadline
-        ]);
-
-    await waitFor(/^220 /);
-    socket.write('EHLO client.example.com\r\n');
-    await waitFor(/\r\n250 /);
+    let { smtpInterface, socket, waitFor } = await openSession(t, {}, 1024);
     smtpInterface.closing = true;
     socket.write('MAIL FROM:<sender@example.com>\r\n');
     await waitFor(/\r\n421 Server shutdown in progress/);
