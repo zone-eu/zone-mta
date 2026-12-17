@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const Blacklist = require('../lib/blacklist');
-const MailQueue = require('../lib/mail-queue');
 const sendingZone = require('../lib/sending-zone');
 
 function blacklistWith(blocks) {
@@ -28,22 +27,16 @@ test('Blacklist.blockedDomains lists the domains that block every given address'
     assert.deepEqual(blacklist.blockedDomains([]), []);
 });
 
-test('A queue does not claim deliveries for a domain that blocks every pool address of the zone', t => {
-    sendingZone.list().set('blocked-zone', { pool: [{ address: '192.0.2.1' }, { address: '192.0.2.2' }] });
-    sendingZone.list().set('no-pool', { pool: [] });
-    t.after(() => {
-        sendingZone.list().delete('blocked-zone');
-        sendingZone.list().delete('no-pool');
-    });
-
-    let queue = Object.create(MailQueue.prototype);
-    queue.blacklist = blacklistWith([
+test('A zone lists the domains that block every address of its configured pool', () => {
+    let blacklist = blacklistWith([
         ['all.example', '192.0.2.1'],
         ['all.example', '192.0.2.2'],
         ['some.example', '192.0.2.1']
     ]);
+    let zone = new sendingZone.SendingZone('blocked-zone', { pool: [{ address: '192.0.2.1' }, { address: '192.0.2.2' }] }, false, { blacklist });
+    assert.deepEqual(zone.blockedDomains(), ['all.example']);
 
-    assert.deepEqual(queue.blockedDomains('blocked-zone'), ['all.example']);
     // a zone without a configured pool sends from the default address, nothing to compare
-    assert.deepEqual(queue.blockedDomains('no-pool'), []);
+    let noPool = new sendingZone.SendingZone('no-pool', {}, false, { blacklist });
+    assert.deepEqual(noPool.blockedDomains(), []);
 });

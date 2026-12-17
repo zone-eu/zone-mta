@@ -39,3 +39,37 @@ test('plugins.load() names the plugin whose init does not finish', async t => {
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(warnings().length, count, 'no warnings once loading is done');
 });
+
+test('plugins.runHooksParallel() starts every hook at once and waits for all of them', async t => {
+    let originalHandler = plugins.handler;
+    t.after(() => {
+        plugins.handler = originalHandler;
+    });
+    let started = [];
+    let finish = [];
+    plugins.handler = {
+        hooks: new Map([
+            [
+                'app:shutdown',
+                [
+                    { title: 'slow', action: (code, next) => started.push('slow') && finish.push(next) },
+                    { title: 'async', action: async code => started.push('async:' + code) },
+                    {
+                        title: 'throws',
+                        action: () => {
+                            throw new Error('broken');
+                        }
+                    }
+                ]
+            ]
+        ])
+    };
+
+    let done = false;
+    plugins.runHooksParallel('app:shutdown', [0], () => (done = true));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, ['slow', 'async:0']);
+    assert.equal(done, false, 'waits for the slow hook');
+    finish[0]();
+    assert.equal(done, true);
+});
