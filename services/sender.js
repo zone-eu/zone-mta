@@ -74,7 +74,8 @@ process.on('uncaughtException', err => {
         _error: err && err.message
     });
     // stop taking new deliveries while the exit flush runs, the process state can not be trusted
-    stopSenders();
+    closing = true;
+    drainSenders(senders, closeSender, () => false); // eslint-disable-line no-use-before-define
     exitAfterFlush(1);
 });
 log.level = 'logLevel' in zone ? zone.logLevel : config.log.level;
@@ -91,17 +92,19 @@ let closeSender = sender => {
     sender.close();
 };
 
-// Closes every sender, so none of them takes another delivery from the queue
-let stopSenders = () => {
+// Closes every sender and exits with `code` once they are done, or after the drain timeout.
+// drainTimeout leaves exitFlushTimeout for the exit flush before the master force closes.
+let drainAndExit = (code, onDrained) => {
     closing = true;
-    senders.forEach(sender => {
-        if (!sender.closed) {
-            try {
-                closeSender(sender);
-            } catch (err) {
-                log.error(logName, 'Failed to close sender. %s', err.message);
-            }
+    setTimeout(() => {
+        log.info(logName, 'Drain timeout, exiting with senders still busy');
+        exitAfterFlush(code);
+    }, timeouts.drainTimeout).unref();
+    drainSenders(senders, closeSender, () => {
+        if (onDrained) {
+            onDrained();
         }
+        exitAfterFlush(code);
     });
 };
 
@@ -113,21 +116,11 @@ process.on('message', m => {
         return;
     }
     shuttingDown = true;
-    closing = true;
 
     if (senders.size) {
         log.info(logName, 'Received shutdown from master, draining %s sender(s)', senders.size);
-        // leave exitFlushTimeout for the exit flush before the master force closes
-        setTimeout(() => {
-            log.info(logName, 'Shutdown timeout, exiting with senders still busy');
-            exitAfterFlush(0);
-        }, timeouts.drainTimeout).unref();
     }
-
-    drainSenders(senders, closeSender, () => {
-        log.info(logName, 'Graceful shutdown, draining complete, exiting');
-        exitAfterFlush(0);
-    });
+    drainAndExit(0, () => log.info(logName, 'Graceful shutdown, draining complete, exiting'));
 });
 
 let sendCommand = (cmd, callback) => {
@@ -257,7 +250,6 @@ queueClient.connect(err => {
                         if (closing) {
                             return;
                         }
-                        closing = true;
                         // the master respawns a child only when it exits
                         log.error(logName, 'Sender error, exiting once the other senders finish. %s', err.message);
                         emitGelf({
@@ -268,7 +260,7 @@ queueClient.connect(err => {
                             _pid: process.pid,
                             _error: err.message
                         });
-                        drainSenders(senders, closeSender, () => process.exit(1));
+                        drainAndExit(1);
                     });
                 }, Math.random() * 1500);
             }

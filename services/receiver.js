@@ -37,7 +37,7 @@ process.on('uncaughtException', err => {
         _error: err && err.message
     });
     // the process state can not be trusted, so take no new sessions or messages while the exit flush runs
-    stopIntake(() => false);
+    stopIntake(() => false); // eslint-disable-line no-use-before-define
     exitAfterFlush(1);
 });
 let clientId = argv.interfaceId || crypto.randomBytes(10).toString('hex');
