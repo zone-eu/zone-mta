@@ -524,7 +524,7 @@ module.exports = {
 
     blacklist: {
         // when an IP is blacklisted then disable using this ip for a domain for the next ttl ms
-        // this is in memory only, so if you restart or reload the server the blacklist gets cleared
+        // entries are stored in MongoDB, a restart keeps them; list and delete them with the /blacklist API
         ttl: 1 * 60 * 60 * 1000
     },
 

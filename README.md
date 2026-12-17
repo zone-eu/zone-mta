@@ -179,7 +179,7 @@ If the message hard bounces (or after too many retries for soft bounces) a bounc
 
 ### Blacklist back-off
 
-If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for that MX for the next 6 hours and message is retried from a different IP. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
+If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for the recipient domain for `blacklist.ttl` (1 hour by default) and message is retried from a different IP. The entries are stored in MongoDB, so a restart keeps them, and they can be listed and deleted with the [Blacklist](#blacklist) API. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
 
 ### Error Recovery
 
@@ -528,6 +528,57 @@ With the result
 }
 ```
 
+#### Blacklist
+
+To see the source addresses that are currently disabled for a recipient domain, make a GET HTTP call to _/blacklist_. Any instance lists the entries of every instance that shares the database.
+
+```bash
+curl http://localhost:8080/blacklist
+```
+
+The result is a JSON array, sorted by expiry
+
+```json
+{
+    "list": [
+        {
+            "instanceId": "default",
+            "address": "192.0.2.10",
+            "domain": "example.com",
+            "id": "18c8d4f1a3d0000001",
+            "seq": "001",
+            "response": "554 5.7.1 Service unavailable; Client host [192.0.2.10] blocked using zen.spamhaus.org",
+            "created": "2026-12-15T10:00:00.000Z",
+            "expires": "2026-12-15T11:00:00.000Z"
+        }
+    ]
+}
+```
+
+The `instanceId`, `address` and `domain` query parameters narrow the list down and can be combined:
+
+```bash
+curl 'http://localhost:8080/blacklist?address=192.0.2.10'
+```
+
+#### Delete entries from Blacklist
+
+An entry ends when `blacklist.ttl` runs out, or when it is deleted. `DELETE /blacklist` takes the same filters as the list, from the query or a JSON body, and deletes every entry that matches. Without a filter it deletes the whole blacklist.
+
+```bash
+curl -XDELETE 'http://localhost:8080/blacklist?address=192.0.2.10&domain=example.com'
+```
+
+With the result
+
+```json
+{
+    "deleted": 1
+}
+```
+
+The instance that serves the request stops skipping the address at once, the other instances within 10 seconds.
+
 #### Metrics for Prometheus
 
 ZoneMTA automatically collects and exposes metrics for [Prometheus](https://prometheus.io/)
@@ -572,7 +623,7 @@ The exposed metrics include a lot of different data but the most important ones 
 
 ##### zonemta_blacklisted
 
-`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos. This value is reset to 0 whenever ZoneMTA master process is restarted. Additionally the blacklist information is cached for 6 hours.
+`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos of this instance, so a sum over instances counts every entry once. An entry is kept for `blacklist.ttl`, 1 hour by default.
 
 ##### zonemta_connection_reuses
 
