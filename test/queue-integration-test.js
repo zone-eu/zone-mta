@@ -771,6 +771,26 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         }
     });
 
+    await t.test('A blacklisted delivery is released at once when every pool address of the instance is blocked', async () => {
+        const zone = new SendingZone('blockedpool', { pool: [{ address: '192.0.2.1' }] }, false, queue);
+        const id = 'blockedpool' + randomUUID().replace(/-/g, '');
+        await deliveries.insertOne({ id, seq: '001', domain: 'blocked.example', sendingZone: 'blockedpool', locked: true, assigned: options.instanceId });
+        const key = queue.blacklist.constructor.key('blocked.example', '192.0.2.1');
+        queue.blacklist.entries.set(key, { address: '192.0.2.1', domain: 'blocked.example', expires: new Date(Date.now() + 3600 * 1000) });
+        try {
+            const delivery = await deliveries.findOne({ id });
+            const before = Date.now();
+            await invoke(zone, 'deferDelivery', delivery, 60000, { category: 'blacklist', response: '554 5.7.1 Listed', address: '192.0.2.1' });
+            const row = await deliveries.findOne({ id });
+            assert.equal(row.assigned, 'no');
+            assert.deepEqual(row._deferred.releasedFrom, { instanceId: options.instanceId, address: '192.0.2.1' });
+            assert.ok(row._deferred.next < before + 2 * 60000, 'deferred by the schedule, not to the end of the block');
+        } finally {
+            queue.blacklist.entries.delete(key);
+            await deliveries.deleteOne({ id });
+        }
+    });
+
     await t.test('Garbage collection drops a failed delivery whose bounce could not be queued within bounceRetryTime', async () => {
         sendingZone.sendingZonelist.set('noexpiry', { maxQueueTime: 0 });
         const hour = 3600 * 1000;
