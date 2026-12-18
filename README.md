@@ -782,7 +782,7 @@ Every instance that reports them runs the same queries against the same queue, s
 
 ##### zonemta_blacklisted
 
-`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos of this instance, so a sum over instances counts every entry once. An entry is kept for `blacklist.ttl`, 1 hour by default.
+`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos. The blacklist is shared by every instance on the database, so each instance reports the same value: aggregate it with `max`, not `sum`. An entry is kept for `blacklist.ttl`, 1 hour by default.
 
 ##### zonemta_connection_reuses
 
