@@ -70,6 +70,7 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
     const delayed = [];
     const bounced = [];
     plugins.handler = {
+        hooks: new Map([['queue:bounce', [{ title: 'test' }]]]),
         runHooks(name, args, callback) {
             if (name === 'queue:delayed') {
                 delayed.push(args[2]);
@@ -813,6 +814,37 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal(await invoke(queue, 'getDelivery', 'stale', '001'), false);
         assert.equal((await invoke(queue, 'getDelivery', 'fresh', '001')).locked, false);
         await deliveries.deleteMany({ id: 'fresh' });
+    });
+
+    await t.test('Garbage collection leaves a failed delivery to an instance that can queue its bounce', async () => {
+        await invoke(queue, 'store', 'nohandler', Readable.from([Buffer.from('failed message')]));
+        await invoke(queue, 'setMeta', 'nohandler', { from: 'sender@example.com', headers: [] });
+        await deliveries.insertOne({
+            id: 'nohandler',
+            seq: '001',
+            recipient: 'rcpt@example.net',
+            locked: false,
+            assigned: 'no',
+            _bounce: { category: 'recipient', response: '550 5.1.1 User unknown', time: Date.now() - 25 * 3600 * 1000 }
+        });
+
+        let hooks = plugins.handler.hooks;
+        plugins.handler.hooks = new Map();
+        try {
+            await queue.clearGarbage();
+        } finally {
+            plugins.handler.hooks = hooks;
+        }
+        // untouched: not claimed, not bounced, not removed
+        let row = await invoke(queue, 'getDelivery', 'nohandler', '001');
+        assert.equal(row.locked, false);
+        assert.equal(row.assigned, 'no');
+        assert.ok(!bounced.some(bounce => bounce.id === 'nohandler'));
+
+        // with a handler the same pass bounces and removes it
+        await queue.clearGarbage();
+        assert.ok(bounced.some(bounce => bounce.id === 'nohandler'));
+        assert.equal(await invoke(queue, 'getDelivery', 'nohandler', '001'), false);
     });
 
     await t.test('Garbage collection removes expired deliveries without a bounce when bounceExpired is off', async () => {
