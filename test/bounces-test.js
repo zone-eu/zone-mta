@@ -75,8 +75,11 @@ test('No bounce for messages that ask for no non-delivery report', () => {
 
     assert.equal(canSend([]), true);
     assert.equal(canSend(['Auto-Submitted: no']), true);
-    assert.equal(canSend(['Auto-Submitted: auto-generated']), false);
-    assert.equal(canSend(['Auto-Submitted: auto-notified']), false);
+    // automated senders rely on bounces to drop dead recipients
+    assert.equal(canSend(['Auto-Submitted: auto-generated']), true);
+    assert.equal(canSend(['Auto-Submitted: auto-notified']), true);
+    // an auto-reply gets none
+    assert.equal(canSend(['Auto-Submitted: auto-replied']), false);
     assert.equal(canSend(['X-Auto-Response-Suppress: All']), false);
     assert.equal(canSend(['X-Auto-Response-Suppress: OOF, NDR']), false);
     // DR suppresses delivery receipts, not non-delivery reports
