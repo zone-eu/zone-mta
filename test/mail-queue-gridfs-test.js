@@ -1483,3 +1483,209 @@ test('age based collection keeps a body older than the grace whose deliveries ar
         })
         .catch(finishTest);
 });
+
+test('a held push inserts its deliveries held and marks the upload marker held', (_t, finishTest) => {
+    let originalHandler = plugins.handler;
+    plugins.handler = { runHooks: (name, args, cb) => cb() };
+    let filesId = new ObjectId();
+    let state = { files: [], chunks: [], pending: [{ _id: filesId, state: 'writing', expires: beating() }] };
+    let { queue } = makeQueue(state);
+    let collection = queue.mongodb.collection;
+    let documents;
+    queue.mongodb.collection = name => {
+        let result = collection(name);
+        result.insertMany = async docs => {
+            documents = docs;
+        };
+        return result;
+    };
+    let deferred = new Date(Date.now() + 60 * MINUTE);
+    let started = Date.now();
+    queue.push(
+        'message',
+        { to: ['first@example.com'], headers: {} },
+        (err, id, holdUntil) => {
+            assert.ifError(err);
+            assert.ok(holdUntil.getTime() >= started + 5 * MINUTE);
+            assert.equal(documents[0].queued, holdUntil);
+            assert.equal(state.pending[0].held, true);
+
+            // a router defer past the hold keeps its own time, and release does not touch it
+            queue.push(
+                'deferred',
+                { to: ['second@example.com'], headers: {}, deferDelivery: deferred.getTime() },
+                (err, id, holdUntil) => {
+                    plugins.handler = originalHandler;
+                    assert.ifError(err);
+                    assert.ok(holdUntil < deferred);
+                    assert.equal(documents[0].queued.getTime(), deferred.getTime());
+                    finishTest();
+                },
+                filesId,
+                true
+            );
+        },
+        filesId,
+        true
+    );
+});
+
+test('release frees only the deliveries still held', (_t, finishTest) => {
+    let { queue } = makeQueue({});
+    let collection = queue.mongodb.collection;
+    let updates = [];
+    queue.mongodb.collection = name => {
+        let result = collection(name);
+        result.updateMany = async (query, update) => {
+            updates.push({ query, update });
+        };
+        return result;
+    };
+    let holdUntil = new Date(Date.now() + 5 * MINUTE);
+    queue.releaseMessage('message', holdUntil, err => {
+        assert.ifError(err);
+        assert.deepEqual(updates[0].query, { id: 'message', queued: holdUntil });
+        assert.ok(updates[0].update.$set.queued <= new Date());
+        finishTest();
+    });
+});
+
+test('a failed release is tried once more', (_t, finishTest) => {
+    let { queue } = makeQueue({});
+    let collection = queue.mongodb.collection;
+    let attempts = 0;
+    queue.mongodb.collection = name => {
+        let result = collection(name);
+        result.updateMany = async () => {
+            if (++attempts < 3) {
+                throw new Error('not primary');
+            }
+        };
+        return result;
+    };
+    queue.releaseMessage('message', new Date(Date.now() + 5 * MINUTE), err => {
+        assert.equal(err && err.message, 'not primary');
+        assert.equal(attempts, 2);
+        finishTest();
+    });
+});
+
+test('discard removes the files document, then the deliveries, then the chunks', (_t, finishTest) => {
+    let filesId = new ObjectId();
+    let state = {
+        files: [{ _id: filesId, filename: 'message 1' }],
+        chunks: [{ files_id: filesId, n: 0 }],
+        pending: [{ _id: filesId, state: 'writing', held: true, expires: beating() }],
+        queue: [{ id: '1' }, { id: '2' }]
+    };
+    let { queue, calls } = makeQueue(state);
+    queue.discardMessage('1', filesId, err => {
+        assert.ifError(err);
+        assert.equal(state.files.length, 0);
+        assert.equal(state.chunks.length, 0);
+        assert.equal(state.pending.length, 0);
+        assert.deepEqual(state.queue, [{ id: '2' }]);
+        assert.deepEqual(
+            calls.filter(call => call.op !== 'updateOne').map(call => call.op + ' ' + call.name),
+            ['deleteOne mail.files', 'deleteMany undefined', 'deleteMany mail.chunks', 'deleteOne mail.pending']
+        );
+        finishTest();
+    });
+});
+
+test('collector takes apart a held message with its deliveries', (_t, finishTest) => {
+    // A held marker means the client was never told the message is queued: a partial insert, or
+    // a receiver that died before the answer. The client sends it again, so this copy goes.
+    let state = {
+        files: [{ _id: 'a', filename: 'message 1' }],
+        chunks: [{ files_id: 'a', n: 0 }],
+        pending: [{ _id: 'a', state: 'writing', held: true, expires: dead() }],
+        queue: [{ id: '1' }, { id: '1' }]
+    };
+    let { queue } = makeQueue(state);
+
+    queue.collectPendingGridfs().then(() => {
+        assert.equal(state.files.length, 0);
+        assert.equal(state.chunks.length, 0);
+        assert.equal(state.queue.length, 0);
+        assert.equal(state.pending.length, 0);
+        finishTest();
+    });
+});
+
+// A queue whose store and push are stubbed, for the maildrop steps around a held push
+function heldQueue(state, filesId, pushResult) {
+    let { queue } = makeQueue(state);
+    queue.store = (id, source, cb) => {
+        source.once('end', () => cb(null, id, filesId));
+        source.resume();
+    };
+    queue.setMeta = (id, data, cb) => cb();
+    queue.steps = [];
+    queue.push = (id, envelope, cb, pushedFilesId, hold) => {
+        queue.steps.push('push' + (hold ? ' held' : ''));
+        let holdUntil = new Date(Date.now() + 5 * MINUTE);
+        cb(pushResult, id, hold && holdUntil);
+    };
+    queue.releaseMessage = (id, holdUntil, cb) => {
+        queue.steps.push('release ' + id);
+        cb();
+    };
+    queue.discardMessage = (id, discardedFilesId, cb) => {
+        queue.steps.push('discard ' + id);
+        cb();
+    };
+    queue.removeMessage = (id, cb) => {
+        queue.steps.push('remove ' + id);
+        cb();
+    };
+    return queue;
+}
+
+function addHeld(t, queue, id, callback) {
+    let originalHandler = plugins.handler;
+    plugins.handler = new PluginHandler();
+    t.after(() => {
+        plugins.handler = originalHandler;
+    });
+    queue.maildrop.add({ id, to: ['recipient@example.com'] }, 'Subject: held\r\n\r\nbody', callback, { hold: true });
+}
+
+test('a held message loses its marker before the answer and is released or discarded after it', (t, finishTest) => {
+    let filesId = new ObjectId();
+    let state = { files: [], chunks: [], pending: [{ _id: filesId, state: 'writing', expires: beating() }], queue: [] };
+    let queue = heldQueue(state, filesId, null);
+    addHeld(t, queue, 'answered', (err, response, handle) => {
+        assert.ifError(err);
+        assert.equal(state.pending.length, 0);
+        assert.deepEqual(queue.steps, ['push held']);
+        handle.release();
+        handle.discard();
+        assert.deepEqual(queue.steps, ['push held', 'release answered', 'discard answered']);
+        finishTest();
+    });
+});
+
+test('a held message whose marker cannot be removed is discarded and refused', (t, finishTest) => {
+    let filesId = new ObjectId();
+    // the collector claimed the marker, so the client must not be told the message is queued
+    let state = { files: [], chunks: [], pending: [{ _id: filesId, state: 'writing', collecting: new ObjectId(), expires: beating() }], queue: [] };
+    let queue = heldQueue(state, filesId, null);
+    addHeld(t, queue, 'unmarked', (err, response, handle) => {
+        assert.match(err.message, /lost its pending marker/);
+        assert.equal(handle, undefined);
+        assert.deepEqual(queue.steps, ['push held', 'discard unmarked']);
+        finishTest();
+    });
+});
+
+test('a failed push discards the deliveries it may have written', (t, finishTest) => {
+    let filesId = new ObjectId();
+    let state = { files: [], chunks: [], pending: [{ _id: filesId, state: 'writing', expires: beating() }], queue: [] };
+    let queue = heldQueue(state, filesId, new Error('E11000 partial insert'));
+    addHeld(t, queue, 'partial', err => {
+        assert.match(err.message, /partial insert/);
+        assert.deepEqual(queue.steps, ['push held', 'discard partial']);
+        finishTest();
+    });
+});

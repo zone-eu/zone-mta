@@ -347,7 +347,7 @@ test('A scan that fails mid-DATA under a pass policy stores the whole message', 
             // the scan gives up after the first chunk and the rest goes on to the store unscanned
             source.on('data', chunk => stored.push(chunk));
             source.once('error', err => callback(err));
-            source.once('end', () => callback(null, 'Message queued as envelope-id'));
+            source.once('end', () => callback(null, 'Message queued as envelope-id', { release() {}, discard() {} }));
         }
     });
     await waitFor(/\r\n250 Message queued as envelope-id/);
@@ -594,4 +594,50 @@ test('disconnect during DATA hooks never opens a message pipeline', (_t, finishT
         plugins.handler = originalHandler;
     }
     finishTest();
+});
+
+// Runs one message through handleMessage with a maildrop that queues it, and reports the answer
+// and what became of the held deliveries
+function queueHeld(closeBeforeAnswer, callback) {
+    let originalHandler = plugins.handler;
+    plugins.handler = { runHooks: (name, args, cb) => cb() };
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder' }, false);
+    let stream = new PassThrough();
+    let session = { envelope: { rcptTo: [] } };
+    let steps = [];
+    smtpInterface.maildrop = {
+        add: (envelope, source, done, options) => {
+            steps.push('hold ' + !!(options && options.hold));
+            source.resume();
+            source.once('end', () => {
+                if (closeBeforeAnswer) {
+                    session.connectionClosed = true;
+                }
+                done(null, 'Message queued as envelope-id', {
+                    release: () => steps.push('release'),
+                    discard: () => steps.push('discard')
+                });
+            });
+        }
+    };
+    smtpInterface.handleMessage(stream, session, () => steps.push('answer'));
+    stream.end('Subject: test\r\n\r\nbody\r\n');
+    setTimeout(() => {
+        plugins.handler = originalHandler;
+        callback(steps);
+    }, 50);
+}
+
+test('a message is released once its client is answered', (_t, finishTest) => {
+    queueHeld(false, steps => {
+        assert.deepEqual(steps, ['hold true', 'answer', 'release']);
+        finishTest();
+    });
+});
+
+test('a message whose client is gone before the answer is discarded', (_t, finishTest) => {
+    queueHeld(true, steps => {
+        assert.deepEqual(steps, ['hold true', 'discard']);
+        finishTest();
+    });
 });

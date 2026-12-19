@@ -849,6 +849,50 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         );
     });
 
+    await t.test('A held message waits for its release, and a discard or the collector takes it apart', async () => {
+        const zone = 'default';
+        const pending = db.senderDb.collection(options.gfs + '.pending');
+        const envelope = { from: 'sender@example.net', to: ['rcpt@example.com'], headers: [] };
+        const storeHeld = async id => {
+            const filesId = await new Promise((resolve, reject) =>
+                queue.store(id, Readable.from([Buffer.from('From: sender@example.net\r\n\r\nHello')]), (err, storedId, filesId) =>
+                    err ? reject(err) : resolve(filesId)
+                )
+            );
+            await invoke(queue, 'setMeta', id, { from: 'sender@example.net', headers: [] });
+            const holdUntil = await new Promise((resolve, reject) =>
+                queue.push(id, envelope, (err, pushedId, holdUntil) => (err ? reject(err) : resolve(holdUntil)), filesId, true)
+            );
+            return { filesId, holdUntil };
+        };
+        const remains = async (id, filesId) => [
+            await deliveries.countDocuments({ id }),
+            await db.senderDb.collection(options.gfs + '.files').countDocuments({ _id: filesId }),
+            await db.senderDb.collection(options.gfs + '.chunks').countDocuments({ files_id: filesId }),
+            await pending.countDocuments({ _id: filesId })
+        ];
+
+        const released = await storeHeld('held-released');
+        assert.equal((await pending.findOne({ _id: released.filesId })).held, true);
+        await invoke(queue, 'clearPending', released.filesId);
+        queue.cache.remove('empty:' + zone);
+        assert.equal(await invoke(queue, 'shift', zone, { lockOwner: 'held' }), false);
+        await invoke(queue, 'releaseMessage', 'held-released', released.holdUntil);
+        queue.cache.remove('empty:' + zone);
+        assert.equal((await invoke(queue, 'shift', zone, { lockOwner: 'held' })).id, 'held-released');
+        queue.releaseLockOwner('held');
+
+        await invoke(queue, 'discardMessage', 'held-released', released.filesId);
+        assert.deepEqual(await remains('held-released', released.filesId), [0, 0, 0, 0]);
+
+        // a receiver that died before the answer leaves its held marker to expire
+        const abandoned = await storeHeld('held-abandoned');
+        await pending.updateOne({ _id: abandoned.filesId }, { $set: { expires: new Date(0) } });
+        gridfsPending.stopPending(abandoned.filesId);
+        await queue.collectPendingGridfs();
+        assert.deepEqual(await remains('held-abandoned', abandoned.filesId), [0, 0, 0, 0]);
+    });
+
     await t.test('ioredis supports the DNS and MTA-STS cache paths', async () => {
         const records = [{ priority: 10, exchange: 'mx.' + domain }];
         await invoke(dns.internalCache, 'set', dnsKey, records);

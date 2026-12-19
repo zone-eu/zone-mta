@@ -107,6 +107,10 @@ module.exports = {
         // the start of its upload to the answer, GC keeps a grace of at least twice this.
         // 0 or false turns the limit off, which is the default
         maxIntakeTime: 0,
+        // how long (ms) the deliveries of a message received over SMTP or the API are held until
+        // its client has been answered. A hold that is never released (the process died or the
+        // release failed) expires after this and the message is delivered. At least 3 minutes
+        releaseHoldTime: 5 * 60 * 1000,
         // how long (ms) a zone stays marked empty after a delivery request found nothing to send in it,
         // requests for a zone marked empty are answered without a MongoDB query
         emptyZoneCacheTtl: 5 * 1000,
