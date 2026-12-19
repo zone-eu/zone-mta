@@ -411,7 +411,13 @@ module.exports = {
         basicAuth: {
             enabled: false,
             user: '',
-            pass: ''
+            pass: '',
+            // /metrics is open unless it has credentials of its own
+            metrics: {
+                enabled: false,
+                user: '',
+                pass: ''
+            }
         }
     },
 
