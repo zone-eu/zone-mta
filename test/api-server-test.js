@@ -298,3 +298,28 @@ test('Send API answers an intake refusal with a retryable 503', (_t, finishTest)
         }
     })();
 });
+
+test('Mail submission and plugin routes answer 503 until the queue is set and the plugins are loaded', async t => {
+    t.after(() => readiness.set('main', 'plugins', true));
+    let { api, url } = await startAPI(t, {});
+
+    let submit = async (method, path) => (await fetch(url + path, { method, headers: { 'Content-Type': 'application/json' }, body: '{}' })).status;
+    let submissions = async () => [await submit('POST', '/send'), await submit('POST', '/send-raw'), await submit('PUT', '/store/test')];
+
+    assert.deepStrictEqual(await submissions(), [503, 503, 503]);
+    // other routes are not held back
+    assert.strictEqual((await fetch(url + '/zones')).status, 200);
+
+    api.setQueue({});
+    readiness.set('main', 'plugins', false, 'loading');
+    assert.deepStrictEqual(await submissions(), [503, 503, 503]);
+    let send = await fetch(url + '/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.deepStrictEqual(await send.json(), { error: 'Not ready, try again later' });
+
+    // a plugin route is not registered yet
+    assert.strictEqual((await fetch(url + '/plugin/example/ping')).status, 503);
+
+    readiness.set('main', 'plugins', true);
+    assert.ok((await submissions()).every(status => status !== 503));
+    assert.strictEqual((await fetch(url + '/plugin/example/ping')).status, 404);
+});
