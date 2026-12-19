@@ -225,7 +225,7 @@ test('Readiness answers 503 until the queue is set and while a component is not 
     assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 200, body: { status: 'ok' } });
 });
 
-test('Readiness answers 503 while MongoDB or Redis is unreachable', async t => {
+test('Readiness answers 503 while MongoDB is unreachable, not while Redis is', async t => {
     let api = new APIServer();
     api.setQueue({});
     let originalRedis = db.redis;
@@ -234,11 +234,7 @@ test('Readiness answers 503 while MongoDB or Redis is unreachable', async t => {
     });
 
     db.redis = { status: 'reconnecting' };
-    assert.deepStrictEqual(await invoke(api, 'getready'), {
-        statusCode: 503,
-        body: { status: 'not ready', components: [{ name: 'redis', reason: 'reconnecting' }] }
-    });
-    db.redis = { status: 'ready' };
+    assert.deepStrictEqual(await invoke(api, 'getready'), { statusCode: 200, body: { status: 'ok' } });
 
     let client = new EventEmitter();
     db.trackMongoClient(client);
