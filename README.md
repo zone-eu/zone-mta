@@ -369,6 +369,14 @@ The API listens on localhost by default and has no authentication. Before exposi
 curl -u admin:secret http://localhost:8080/zones
 ```
 
+#### API description
+
+The API describes itself in OpenAPI 3.0 on `/openapi.yaml` and `/openapi.json`. Set `api.docs.enabled: true` to also serve a documentation page for it on `/docs`. These need no credentials even with `api.basicAuth.enabled`: they describe the routes and show no mail or configuration data.
+
+```bash
+curl http://localhost:8080/openapi.yaml
+```
+
 #### Zone status
 
 You can check the current state of a sending zone (for example "default") with the following query
@@ -377,14 +385,17 @@ You can check the current state of a sending zone (for example "default") with t
 curl http://localhost:8080/counter/zone/default
 ```
 
-The response includes counters about queued and deferred messages
+The response includes counters about queued and deferred messages per zone, and their sum in `rows`
 
 ```json
 {
+    "zone": "all",
     "active": {
+        "entries": [{ "key": "default", "value": 13 }],
         "rows": 13
     },
     "deferred": {
+        "entries": [{ "key": "default", "value": 17 }],
         "rows": 17
     }
 }
@@ -410,11 +421,16 @@ The response includes an array of messages
 
 ```json
 {
+    "zone": "default",
+    "type": "queued",
     "list": [
         {
             "id": "157ca04cd5c000ddea",
             "zone": "default",
-            "recipient": "example@example.com"
+            "recipient": "example@example.com",
+            "created": "2026-12-20T10:00:00.000Z",
+            "queued": "2026-12-20T10:00:00.000Z",
+            "deferred": 0
         }
     ]
 }
