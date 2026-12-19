@@ -130,17 +130,40 @@ async function startAPI(t, settings) {
 
 let basic = credentials => ({ Authorization: 'Basic ' + Buffer.from(credentials).toString('base64') });
 
-test('API auth requires its own credentials on every route but the probes, /metrics included', async t => {
+test('API auth requires its own credentials on every route but the probes and /metrics', async t => {
     let { url } = await startAPI(t, { basicAuth: { enabled: true, user: 'admin', pass: 'secret' } });
 
     assert.strictEqual((await fetch(url + '/zones')).status, 401);
     assert.strictEqual((await fetch(url + '/zones', { headers: basic('admin:wrong') })).status, 401);
     assert.strictEqual((await fetch(url + '/zones', { headers: basic('admin:secret') })).status, 200);
-    assert.strictEqual((await fetch(url + '/metrics')).status, 401);
-    assert.strictEqual((await fetch(url + '/metrics', { headers: basic('admin:secret') })).status, 200);
+    assert.strictEqual((await fetch(url + '/metrics')).status, 200);
     assert.strictEqual((await fetch(url + '/health')).status, 200);
     // the /test-auth example credentials do not open the API
     assert.strictEqual((await fetch(url + '/zones', { headers: basic('zone:test') })).status, 401);
+});
+
+test('/metrics takes credentials of its own, the API credentials do not open it', async t => {
+    let { url } = await startAPI(t, {
+        basicAuth: { enabled: true, user: 'admin', pass: 'secret', metrics: { enabled: true, user: 'scraper', pass: 'metrics' } }
+    });
+
+    assert.strictEqual((await fetch(url + '/metrics')).status, 401);
+    assert.strictEqual((await fetch(url + '/metrics', { headers: basic('admin:secret') })).status, 401);
+    assert.strictEqual((await fetch(url + '/metrics', { headers: basic('scraper:metrics') })).status, 200);
+    assert.strictEqual((await fetch(url + '/zones', { headers: basic('scraper:metrics') })).status, 401);
+
+    // without api.basicAuth.enabled only /metrics is protected
+    config.api.basicAuth.enabled = false;
+    assert.strictEqual((await fetch(url + '/zones')).status, 200);
+    assert.strictEqual((await fetch(url + '/metrics')).status, 401);
+
+    // fails closed when one of them is emptied at runtime
+    config.api.basicAuth.metrics.pass = '';
+    assert.strictEqual((await fetch(url + '/metrics', { headers: basic('scraper:') })).status, 401);
+
+    // open again once its credentials are disabled
+    config.api.basicAuth.metrics.enabled = false;
+    assert.strictEqual((await fetch(url + '/metrics')).status, 200);
 });
 
 test('API auth refuses to start without credentials', async t => {
@@ -157,7 +180,14 @@ test('API auth refuses to start with a setting it does not understand', async t 
     const original = Object.assign({}, config.api);
     t.after(() => Object.assign(config.api, original));
 
-    for (let basicAuth of [true, 'yes', { enabled: 'enable', user: 'admin', pass: 'secret' }]) {
+    for (let basicAuth of [
+        true,
+        'yes',
+        { enabled: 'enable', user: 'admin', pass: 'secret' },
+        { enabled: false, metrics: 'scraper:metrics' },
+        { enabled: false, metrics: { enabled: 'enable', user: 'scraper', pass: 'metrics' } },
+        { enabled: false, metrics: { enabled: true, user: 'scraper', pass: '' } }
+    ]) {
         Object.assign(config.api, { port: 0, host: '127.0.0.1', basicAuth });
         let err = await new Promise(resolve => new APIServer().start(resolve));
         assert.ok(err instanceof Error, JSON.stringify(basicAuth));
