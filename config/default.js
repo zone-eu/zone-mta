@@ -612,7 +612,10 @@ module.exports = {
     blacklist: {
         // when an IP is blacklisted then disable using this ip for a domain for the next ttl ms
         // entries are stored in MongoDB, a restart keeps them; list and delete them with the /blacklist API
-        ttl: 1 * 60 * 60 * 1000
+        ttl: 1 * 60 * 60 * 1000,
+        // reject a blacklist response when no address of the zone, on any live instance, is clean for
+        // the domain, instead of deferring it by deferTimes until a block ends or the schedule runs out
+        rejectOnNoCleanAddress: false
     },
 
     // Domain specific configuration
