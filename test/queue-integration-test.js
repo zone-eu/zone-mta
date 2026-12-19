@@ -637,26 +637,31 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
 
     await t.test('Garbage collection reclaims the deliveries of an instance that is gone', async t => {
         const instances = db.senderDb.collection(options.collection + '.instances');
+        // no document until the zones are known
+        assert.equal(await instances.findOne({ _id: options.instanceId }), null);
+        await queue.setInventory([{ name: 'reclaimzone', addresses: ['192.0.2.1'] }]);
         const own = await instances.findOne({ _id: options.instanceId });
+        assert.deepEqual(own.zones, [{ name: 'reclaimzone', addresses: ['192.0.2.1'] }]);
         assert.ok(Date.now() - own.seen.getTime() < 60 * 1000);
 
         const longAgo = new Date(Date.now() - 60 * 60 * 1000);
+        const zones = [{ name: 'reclaimzone', addresses: [] }];
         await instances.insertMany([
-            { _id: 'gone', seen: longAgo },
-            { _id: 'alive', seen: new Date() },
-            { _id: 'returned', seen: longAgo },
-            { _id: 'dying', seen: longAgo }
+            { _id: 'gone', seen: longAgo, zones },
+            { _id: 'alive', seen: new Date(), zones },
+            { _id: 'returned', seen: longAgo, zones },
+            { _id: 'dying', seen: longAgo, zones }
         ]);
         const rows = await deliveries.insertMany([
-            { id: 'reclaim', seq: '001', assigned: 'gone', locked: true, lockTime: longAgo.getTime() },
-            { id: 'reclaim', seq: '002', assigned: 'gone', locked: false, lockTime: 0 },
-            { id: 'reclaim', seq: '003', assigned: 'alive', locked: true, lockTime: longAgo.getTime() },
-            { id: 'reclaim', seq: '004', assigned: 'alive', locked: false, lockTime: 0 },
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '001', assigned: 'gone', locked: true, lockTime: longAgo.getTime() },
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '002', assigned: 'gone', locked: false, lockTime: 0 },
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '003', assigned: 'alive', locked: true, lockTime: longAgo.getTime() },
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '004', assigned: 'alive', locked: false, lockTime: 0 },
             // locked again by an instance that came back before its heartbeat was refreshed
-            { id: 'reclaim', seq: '005', assigned: 'returned', locked: true, lockTime: Date.now() },
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '005', assigned: 'returned', locked: true, lockTime: Date.now() },
             // locked shortly before its instance went away
-            { id: 'reclaim', seq: '006', assigned: 'dying', locked: true, lockTime: Date.now() },
-            { id: 'reclaim', seq: '007', assigned: 'dying', locked: false, lockTime: 0 }
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '006', assigned: 'dying', locked: true, lockTime: Date.now() },
+            { id: 'reclaim', sendingZone: 'reclaimzone', seq: '007', assigned: 'dying', locked: false, lockTime: 0 }
         ]);
         const state = async seq => {
             const row = await deliveries.findOne({ _id: rows.insertedIds[Number(seq) - 1] });
@@ -698,6 +703,50 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await queue.clearGarbage();
         assert.deepEqual(await state('006'), ['no', false]);
         assert.equal(await instances.findOne({ _id: 'dying' }), null);
+    });
+
+    await t.test('Garbage collection reclaims the deliveries of a zone a live instance no longer delivers', async t => {
+        const instances = db.senderDb.collection(options.collection + '.instances');
+        await instances.insertOne({ _id: 'zoned', seen: new Date(), zones: [{ name: 'kept', addresses: ['192.0.2.1'] }] });
+        const rows = await deliveries.insertMany([
+            { id: 'zonereclaim', seq: '001', sendingZone: 'kept', assigned: 'zoned', locked: false, lockTime: 0 },
+            { id: 'zonereclaim', seq: '002', sendingZone: 'dropped', assigned: 'zoned', locked: false, lockTime: 0 },
+            { id: 'zonereclaim', seq: '003', sendingZone: 'dropped', assigned: 'zoned', locked: true, lockTime: Date.now() }
+        ]);
+        const assigned = async seq => (await deliveries.findOne({ _id: rows.insertedIds[Number(seq) - 1] })).assigned;
+        t.after(async () => {
+            queue.reclaimGoneInstances = false;
+            await deliveries.deleteMany({ id: 'zonereclaim' });
+            await instances.deleteOne({ _id: 'zoned' });
+        });
+
+        queue.reclaimGoneInstances = true;
+        await queue.reclaimGoneOwners();
+        assert.equal(await assigned('001'), 'zoned');
+        assert.equal(await assigned('002'), 'no');
+        // the instance may still be sending it
+        assert.equal(await assigned('003'), 'zoned');
+    });
+
+    await t.test('The addresses of the live instances make the inventory, an instance that delivers no zone leaves it', async t => {
+        const instances = db.senderDb.collection(options.collection + '.instances');
+        const own = await instances.findOne({ _id: options.instanceId });
+        t.after(async () => {
+            await instances.deleteMany({ _id: { $in: ['other', 'stale'] } });
+            await queue.setInventory(own.zones);
+        });
+
+        await instances.insertMany([
+            { _id: 'other', seen: new Date(), zones: [{ name: 'reclaimzone', addresses: ['192.0.2.2'] }] },
+            { _id: 'stale', seen: new Date(Date.now() - 60 * 60 * 1000), zones: [{ name: 'reclaimzone', addresses: ['192.0.2.3'] }] }
+        ]);
+        let inventory = await queue.blacklist.loadInventory();
+        assert.deepEqual([...inventory.get('reclaimzone')].sort(), ['192.0.2.1', '192.0.2.2']);
+
+        await queue.setInventory([]);
+        assert.equal(await instances.findOne({ _id: options.instanceId }), null);
+        inventory = await queue.blacklist.loadInventory();
+        assert.deepEqual([...inventory.get('reclaimzone')], ['192.0.2.2']);
     });
 
     await t.test('A failed reclaim does not stop the rest of garbage collection', async t => {

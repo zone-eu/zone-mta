@@ -200,6 +200,19 @@ A delivery that failed for good, rejected by the MX, out of retries or expired, 
 
 If the bounce occurred because your sending IP is blacklisted then this IP gets disabled for the recipient domain for `blacklist.ttl` (1 hour by default) and message is retried from a different IP. The entries are stored in MongoDB, so a restart keeps them, and they can be listed and deleted with the [Blacklist](#blacklist) API. You can also disable local IP addresses permanently for specific domains with `disabledAddresses` option.
 
+A response is blacklisted when its rule in `config/bounces.txt` has the `blacklist` category, whatever the rule's action, so a rule that rejects blocks the address too. When every address of an instance is blocked for a domain, the instance hands the delivery to the other instances at once and stops taking that domain, as long as another instance still has a clean address for it.
+
+Every instance that delivers mail lists the zones it delivers and their addresses in its heartbeat (see [Instances that are gone](#instances-that-are-gone)). When no address of the zone, on any live instance, is clean for the domain, there is nothing left to rotate to. By default the delivery keeps being retried by `deferTimes` and bounces when the schedule runs out. With `blacklist.rejectOnNoCleanAddress: true` it is rejected on its next blacklisted response instead of being held in the queue for the whole retry schedule. Either way the bounce reports the receiver's last response.
+
+```javascript
+blacklist: {
+    ttl: 1 * 60 * 60 * 1000,
+    rejectOnNoCleanAddress: true
+}
+```
+
+A bounce message (empty envelope sender) that gets a blacklisted response is not retried: it is dropped at once, and its address is blocked like any other.
+
 ### Error Recovery
 
 ZoneMTA is an _at-least-once delivery_ system, so messages are deleted from the queue only after positive response from the receiving MX server. If a child starts processing a message the child locks the message and the lock is released automatically if the child dies or master dies. Once normal operations are resumed, the same message can be fetched from the queue again.
@@ -291,7 +304,7 @@ The queue server (`queueServer.port`) is still started for the receiver processe
 
 A delivery that an instance has locked or deferred stays with that instance: only that `instanceId` releases its locks and retries it. If an `instanceId` never comes back, for example after a StatefulSet was scaled down or a host was replaced under a new name, its deliveries stay in the queue until they expire.
 
-Every instance writes a heartbeat to the `<queue collection>.instances` collection once a minute, using the clock of the MongoDB server. With `reclaimGoneInstances: true` the garbage collector hands the deliveries of an instance whose heartbeat is older than `reclaimGoneInstancesAfter` (5 minutes by default, at least 2 minutes) back to the shared queue, where any instance picks them up. A delivery the gone instance locked less than `reclaimGoneInstancesAfter` ago is left alone until its lock is that old too, so an instance that comes back keeps the locks it has taken since.
+Every instance that delivers at least one zone writes a heartbeat to the `<queue collection>.instances` collection once a minute, using the clock of the MongoDB server. The heartbeat lists the zones the instance delivers and the addresses of their pools. An instance that delivers no zone, because `queueServer.enabled` is off or every zone has `disabledDelivery`, writes none and removes the one it wrote before; it hands its own deliveries back when it starts. With `reclaimGoneInstances: true` the garbage collector hands the deliveries of an instance whose heartbeat is older than `reclaimGoneInstancesAfter` (5 minutes by default, at least 2 minutes) back to the shared queue, where any instance picks them up. A delivery the gone instance locked less than `reclaimGoneInstancesAfter` ago is left alone until its lock is that old too, so an instance that comes back keeps the locks it has taken since. The unlocked deliveries of a zone that a live instance no longer lists are handed back as well.
 
 ```javascript
 queue: {
