@@ -229,12 +229,9 @@ queueClient.connect(err => {
         plugins.handler.queue = queue;
         plugins.handler.readiness = (name, ready, reason) => sendCommand({ cmd: 'READY', name, ready, reason }, () => false);
 
-        plugins.load(() => {
-            log.verbose(logName, '%s plugins loaded', plugins.handler.loaded.length);
-        });
-
         let zoneCounter = 0;
         let zoneConnections = zone.connections;
+        let pluginsLoaded = false;
 
         let spawnConnections = count => {
             // start sending instances
@@ -266,14 +263,20 @@ queueClient.connect(err => {
             }
         };
 
-        spawnConnections(zoneConnections);
+        // deliveries must not start before the sender hooks are registered
+        plugins.load(() => {
+            log.verbose(logName, '%s plugins loaded', plugins.handler.loaded.length);
+            pluginsLoaded = true;
+            zoneConnections = zone.connections;
+            spawnConnections(zoneConnections);
+        });
 
         config.on('reload', () => {
             bounces.reloadBounces();
 
             zone.update(config.zones[zone.name]);
 
-            if (zoneConnections !== zone.connections) {
+            if (pluginsLoaded && zoneConnections !== zone.connections) {
                 if (zoneConnections < zone.connections) {
                     spawnConnections(zone.connections - zoneConnections);
                 } else if (zoneConnections > zone.connections) {
