@@ -363,7 +363,9 @@ Hello world'
 
 #### Authentication
 
-The API listens on localhost by default and has no authentication. Before exposing it on another address, set `api.basicAuth.enabled: true` with `api.basicAuth.user` and `api.basicAuth.pass`: every route except `/health` and `/ready` then requires HTTP Basic Auth with these credentials, `/metrics` included (Prometheus supports `basic_auth` in its scrape config). The API refuses to start with Basic Auth enabled and no credentials. These credentials are separate from `api.user` and `api.pass`, which only serve the `/test-auth` example.
+The API listens on localhost by default and has no authentication. Before exposing it on another address, set `api.basicAuth.enabled: true` with `api.basicAuth.user` and `api.basicAuth.pass`: every route except `/health`, `/ready` and `/metrics` then requires HTTP Basic Auth with these credentials. The API refuses to start with Basic Auth enabled and no credentials. These credentials are separate from `api.user` and `api.pass`, which only serve the `/test-auth` example.
+
+`/metrics` shows counts and timings, no mail, so a scraper does not get the credentials that read and write the queue: it is open by default. To protect it, set `api.basicAuth.metrics.enabled: true` with credentials of its own in `api.basicAuth.metrics.user` and `api.basicAuth.metrics.pass` (Prometheus supports `basic_auth` in its scrape config). They apply whether `api.basicAuth.enabled` is set or not, the API credentials do not open `/metrics`, and the API refuses to start with them enabled and no credentials.
 
 ```bash
 curl -u admin:secret http://localhost:8080/zones
