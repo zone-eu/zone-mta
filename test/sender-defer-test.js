@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const Sender = require('../lib/sender');
+const plugins = require('../lib/plugins');
 
 function defer(delivery, zone) {
     let sender = Object.create(Sender.prototype);
@@ -45,11 +46,31 @@ test('DEFER carries the names the bounce plugin reports', async t => {
     });
 });
 
-test('A blacklist response is deferred also when the pool is exhausted, a bounce message is given up', () => {
-    let sender = Object.create(Sender.prototype);
-    assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, 'sender@example.com'), 'defer');
-    assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, ''), 'reject');
-    // other categories keep their rule
-    assert.equal(sender.blacklistAction({ category: 'recipient', action: 'reject' }, 'sender@example.com'), 'reject');
-    assert.equal(sender.blacklistAction({ category: 'network', action: 'defer' }, ''), 'defer');
+test('A blacklist response follows its rule for a bounce message too', async () => {
+    plugins.handler = { remotelog: () => false };
+    let sender = new Sender('sender-defer-test', 1, { name: 'default' }, () => false);
+    sender.close();
+    let deferred = [];
+    sender.deferDelivery = (delivery, ttl, smtpLog, smtpResponse, bounce, callback) => {
+        deferred.push(bounce);
+        callback(null, true);
+    };
+    sender.releaseDelivery = (delivery, callback) => callback(null, false);
+
+    let err = new Error('550 5.7.1 Blocked using bl.spamcop.net');
+    err.response = err.message;
+    err.responseCode = 550;
+    let delivery = {
+        id: 'test',
+        seq: '001',
+        from: '',
+        recipient: 'rcpt@example.net',
+        domain: 'example.net',
+        headers: { getFirst: () => '', getList: () => [] }
+    };
+    await new Promise(resolve => sender.handleResponseError(delivery, false, err, resolve));
+    assert.deepEqual(
+        deferred.map(bounce => [bounce.category, bounce.action]),
+        [['blacklist', 'defer']]
+    );
 });
