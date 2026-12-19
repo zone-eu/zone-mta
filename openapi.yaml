@@ -1,0 +1,907 @@
+openapi: 3.0.3
+info:
+    title: ZoneMTA HTTP API
+    description: >-
+        The HTTP API of the ZoneMTA master process. With `api.basicAuth.enabled` every route except `/health`, `/ready`,
+        `/openapi.yaml`, `/openapi.json` and `/docs` requires HTTP Basic Auth with `api.basicAuth.user` and
+        `api.basicAuth.pass`.
+        Plugins can add routes of their own under `/plugin/`, they are not described here.
+    # replaced with the version in package.json when served
+    version: '0'
+servers:
+    - url: /
+security:
+    - basicAuth: []
+tags:
+    - name: Probes
+    - name: Submission
+    - name: Queue
+    - name: Messages
+    - name: Blacklist
+    - name: Suppression list
+    - name: Examples
+      description: Example handlers for core/http-auth and core/http-bounce, meant to be replaced by your own
+    - name: Internals
+paths:
+    /health:
+        get:
+            tags: [Probes]
+            summary: Whether the process is up
+            security: []
+            responses:
+                '200':
+                    description: Always, while the process answers
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+                            example: { status: ok }
+    /ready:
+        get:
+            tags: [Probes]
+            summary: Whether the instance can take mail
+            description: >-
+                Ready once the queue is initialized, the master and every receiver process have loaded their plugins,
+                MongoDB and Redis are reachable and every component reports itself ready. A plugin reports a component
+                with `app.setReady(name, ready, reason)`.
+            security: []
+            responses:
+                '200':
+                    description: Ready
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+                            example: { status: ok }
+                '503':
+                    description: >-
+                        `starting` until the queue is initialized, then `not ready` with the components that hold it back.
+                        A process that has not loaded its plugins yet is listed as `plugins` with the reason `loading`, a
+                        lost database connection as `mongodb` or `redis`.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Status'
+                            examples:
+                                starting:
+                                    value: { status: starting }
+                                notReady:
+                                    value: { status: not ready, components: [{ name: rspamd, reason: connection refused }] }
+    /metrics:
+        get:
+            tags: [Probes]
+            summary: Metrics for Prometheus
+            responses:
+                '200':
+                    description: The metrics in the Prometheus text format
+                    content:
+                        text/plain:
+                            schema:
+                                type: string
+                '500':
+                    description: The metrics could not be collected
+                    content:
+                        text/plain:
+                            schema:
+                                type: string
+    /send:
+        post:
+            tags: [Submission]
+            summary: Queue a message built from a Nodemailer message structure
+            description: >-
+                The body follows the Nodemailer message fields, except that attachments can not load their content from
+                a file path or an URL: provide it as a base64 string. Answers 404 unless `api.maildrop` is enabled.
+            parameters:
+                - $ref: '#/components/parameters/AuthenticatedUser'
+                - $ref: '#/components/parameters/OriginatingIP'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            additionalProperties: true
+                            properties:
+                                from:
+                                    type: string
+                                to:
+                                    type: string
+                                cc:
+                                    type: string
+                                bcc:
+                                    type: string
+                                subject:
+                                    type: string
+                                text:
+                                    type: string
+                                html:
+                                    type: string
+                        example:
+                            from: sender@example.com
+                            to: recipient1@example.com, recipient2@example.com
+                            subject: hello
+                            text: hello world!
+            responses:
+                '200':
+                    $ref: '#/components/responses/Queued'
+                '404':
+                    $ref: '#/components/responses/MaildropDisabled'
+                '500':
+                    $ref: '#/components/responses/NotQueued'
+                '503':
+                    $ref: '#/components/responses/IntakeTimeout'
+                default:
+                    $ref: '#/components/responses/HookRefusal'
+    /send-raw:
+        post:
+            tags: [Submission]
+            summary: Queue a raw RFC 822 message
+            description: The sender and the recipients are taken from the message headers. Answers 404 unless `api.maildrop` is enabled.
+            parameters:
+                - $ref: '#/components/parameters/AuthenticatedUser'
+                - $ref: '#/components/parameters/OriginatingIP'
+            requestBody:
+                required: true
+                content:
+                    message/rfc822:
+                        schema:
+                            type: string
+                        example: "From: sender@example.com\r\nTo: recipient1@example.com, recipient2@example.com\r\nSubject: Hello!\r\n\r\nHello world"
+            responses:
+                '200':
+                    $ref: '#/components/responses/Queued'
+                '404':
+                    $ref: '#/components/responses/MaildropDisabled'
+                '500':
+                    $ref: '#/components/responses/NotQueued'
+                '503':
+                    $ref: '#/components/responses/IntakeTimeout'
+                default:
+                    $ref: '#/components/responses/HookRefusal'
+    /store/{id}:
+        put:
+            tags: [Submission]
+            summary: Store a message body under a queue id without queueing it
+            parameters:
+                - $ref: '#/components/parameters/QueueId'
+            requestBody:
+                required: true
+                content:
+                    message/rfc822:
+                        schema:
+                            type: string
+            responses:
+                '200':
+                    $ref: '#/components/responses/Success'
+                '500':
+                    description: The queue is not initialized, or the body could not be stored
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    $ref: '#/components/responses/IntakeTimeout'
+    /zones:
+        get:
+            tags: [Queue]
+            summary: List the sending zones
+            parameters:
+                - name: includeDisabled
+                  in: query
+                  description: List disabled zones too
+                  schema:
+                      type: boolean
+                      default: false
+            responses:
+                '200':
+                    description: Zones sorted by name
+                    content:
+                        application/json:
+                            schema:
+                                type: array
+                                items:
+                                    type: object
+                                    properties:
+                                        name:
+                                            type: string
+                            example: [{ name: default }]
+    /counter/{type}/{zone}:
+        get:
+            tags: [Queue]
+            summary: Count the queued and the deferred deliveries of a zone
+            description: Without a zone, as in `/counter/zone/`, every enabled zone is counted.
+            parameters:
+                - name: type
+                  in: path
+                  required: true
+                  description: Echoed back as the key of the `all` label
+                  schema:
+                      type: string
+                      example: zone
+                - $ref: '#/components/parameters/Zone'
+            responses:
+                '200':
+                    description: The counters, `active` for deliveries that are due and `deferred` for those scheduled later
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    active:
+                                        $ref: '#/components/schemas/Counter'
+                                    deferred:
+                                        $ref: '#/components/schemas/Counter'
+                                additionalProperties:
+                                    type: string
+                            example:
+                                zone: all
+                                active: { entries: [{ key: default, value: 13 }], rows: 13 }
+                                deferred: { entries: [{ key: default, value: 17 }], rows: 17 }
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /queued/{type}/{zone}:
+        get:
+            tags: [Queue]
+            summary: List the deliveries of a zone
+            parameters:
+                - name: type
+                  in: path
+                  required: true
+                  description: '`deferred` for deliveries scheduled later, anything else for those that are due'
+                  schema:
+                      type: string
+                      enum: [queued, deferred]
+                - $ref: '#/components/parameters/Zone'
+                - name: sort
+                  in: query
+                  schema:
+                      type: string
+                      enum: [id, created, queued]
+                      default: id
+                - name: order
+                  in: query
+                  schema:
+                      type: string
+                      enum: [asc, desc]
+                      default: desc
+                - name: start
+                  in: query
+                  description: Deliveries to skip
+                  schema:
+                      type: integer
+                      minimum: 0
+                      default: 0
+                - name: pageSize
+                  in: query
+                  schema:
+                      type: integer
+                      minimum: 1
+                      maximum: 1000
+                      default: 1000
+            responses:
+                '200':
+                    description: The deliveries
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    zone:
+                                        type: string
+                                    type:
+                                        type: string
+                                    list:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/QueuedDelivery'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /skipdomains/{zone}:
+        get:
+            tags: [Queue]
+            summary: List the domains a zone skips because they are at their connection limit
+            parameters:
+                - $ref: '#/components/parameters/Zone'
+            responses:
+                '200':
+                    description: The domains
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    skipDomains:
+                                        type: array
+                                        items:
+                                            type: string
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /message/{id}:
+        get:
+            tags: [Messages]
+            summary: Show a message and its deliveries that are still queued
+            description: Deliveries that were sent or bounced are gone and not listed.
+            parameters:
+                - $ref: '#/components/parameters/QueueId'
+            responses:
+                '200':
+                    description: The stored envelope and headers, and the queued deliveries
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    meta:
+                                        type: object
+                                        additionalProperties: true
+                                    messages:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Delivery'
+                '404':
+                    $ref: '#/components/responses/NoMessage'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /fetch/{id}:
+        get:
+            tags: [Messages]
+            summary: Download a stored message
+            description: The message as stored, without the Received and DKIM-Signature headers added when it is sent.
+            parameters:
+                - $ref: '#/components/parameters/QueueId'
+                - name: body
+                  in: query
+                  description: '`yes` for the body only, without the headers'
+                  schema:
+                      type: string
+                      enum: ['yes']
+            responses:
+                '200':
+                    description: The message
+                    content:
+                        message/rfc822:
+                            schema:
+                                type: string
+                '404':
+                    $ref: '#/components/responses/NoMessage'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /message/{id}/{seq}:
+        put:
+            tags: [Messages]
+            summary: Make a deferred delivery due now
+            parameters:
+                - $ref: '#/components/parameters/QueueId'
+                - $ref: '#/components/parameters/Seq'
+            responses:
+                '200':
+                    $ref: '#/components/responses/Success'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+        delete:
+            tags: [Messages]
+            summary: Delete a delivery from the queue
+            parameters:
+                - $ref: '#/components/parameters/QueueId'
+                - $ref: '#/components/parameters/Seq'
+            responses:
+                '200':
+                    $ref: '#/components/responses/Success'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /blacklist:
+        get:
+            tags: [Blacklist]
+            summary: List the source addresses blocked for a recipient domain
+            description: Entries are shared by every instance on the same database, sorted by expiry. The filters can be combined.
+            parameters:
+                - $ref: '#/components/parameters/BlacklistInstance'
+                - $ref: '#/components/parameters/BlacklistAddress'
+                - $ref: '#/components/parameters/BlacklistDomain'
+            responses:
+                '200':
+                    description: The entries
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    list:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/BlacklistEntry'
+                '400':
+                    $ref: '#/components/responses/BadFilter'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+        delete:
+            tags: [Blacklist]
+            summary: Delete the blacklist entries that match the filters
+            description: >-
+                The filters come from the query or a JSON body. A request without a usable filter is refused, so a
+                misspelled filter can not clear the list; `all=true` deletes every entry.
+            parameters:
+                - $ref: '#/components/parameters/BlacklistInstance'
+                - $ref: '#/components/parameters/BlacklistAddress'
+                - $ref: '#/components/parameters/BlacklistDomain'
+                - name: all
+                  in: query
+                  description: Delete every entry when no filter is given
+                  schema:
+                      type: boolean
+                      default: false
+            responses:
+                '200':
+                    description: The number of entries deleted
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    deleted:
+                                        type: integer
+                            example: { deleted: 1 }
+                '400':
+                    $ref: '#/components/responses/BadFilter'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /suppressionlist:
+        get:
+            tags: [Suppression list]
+            summary: List the suppressed addresses and domains
+            description: Messages to a suppressed address or domain are dropped without a bounce.
+            responses:
+                '200':
+                    description: The entries, newest first
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    suppressed:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/SuppressionEntry'
+                '500':
+                    $ref: '#/components/responses/QueueError'
+        post:
+            tags: [Suppression list]
+            summary: Suppress an address or a domain
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                address:
+                                    type: string
+                                domain:
+                                    type: string
+                        examples:
+                            address:
+                                value: { address: suppressed@example.com }
+                            domain:
+                                value: { domain: example.net }
+            responses:
+                '200':
+                    description: The new entry, or `error` when neither an address nor a domain was given or the database failed
+                    content:
+                        application/json:
+                            schema:
+                                oneOf:
+                                    - type: object
+                                      properties:
+                                          suppressed:
+                                              $ref: '#/components/schemas/SuppressionEntry'
+                                    - $ref: '#/components/schemas/Error'
+        delete:
+            tags: [Suppression list]
+            summary: Delete a suppression entry
+            description: The entry id comes from the query or a JSON body, one per request.
+            parameters:
+                - name: id
+                  in: query
+                  schema:
+                      type: string
+                      pattern: '^[a-f0-9]{24}$'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                id:
+                                    type: string
+            responses:
+                '200':
+                    description: The id of the deleted entry, or `error` for an invalid id or a database failure
+                    content:
+                        application/json:
+                            schema:
+                                oneOf:
+                                    - type: object
+                                      properties:
+                                          deleted:
+                                              type: string
+                                    - $ref: '#/components/schemas/Error'
+    /test-auth:
+        get:
+            tags: [Examples]
+            summary: Example authentication backend for core/http-auth
+            description: >-
+                Accepts `api.user` and `api.pass`. These are not the API credentials: with `api.basicAuth.enabled` the
+                same Authorization header has to pass both checks.
+            responses:
+                '200':
+                    description: Authenticated
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    user:
+                                        type: string
+                                    time:
+                                        type: string
+                                        format: date-time
+                '401':
+                    description: Wrong or missing credentials
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    error:
+                                        type: string
+                                    time:
+                                        type: string
+                                        format: date-time
+    /report-bounce:
+        post:
+            tags: [Examples]
+            summary: Example bounce receiver for core/http-bounce
+            description: Keeps the last bounces in memory for `/bounces`.
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/Bounce'
+            responses:
+                '202':
+                    description: The queue id of the bounce
+                    content:
+                        application/json:
+                            schema:
+                                type: string
+    /bounces:
+        get:
+            tags: [Examples]
+            summary: The bounces the example receiver got last
+            responses:
+                '200':
+                    description: The bounces
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    bounces:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Bounce'
+    /internals:
+        get:
+            tags: [Internals]
+            summary: Dump the caches, locks and internal counters of the master process
+            responses:
+                '200':
+                    description: A human readable dump, not a stable format
+                    content:
+                        text/plain:
+                            schema:
+                                type: string
+                '500':
+                    $ref: '#/components/responses/QueueError'
+    /internals/clear-counters:
+        get:
+            tags: [Internals]
+            summary: Reset the internal counters
+            responses:
+                '200':
+                    description: The counters after the reset, a human readable dump
+                    content:
+                        text/plain:
+                            schema:
+                                type: string
+                '500':
+                    $ref: '#/components/responses/QueueError'
+components:
+    securitySchemes:
+        basicAuth:
+            type: http
+            scheme: basic
+            description: '`api.basicAuth.user` and `api.basicAuth.pass`, required only with `api.basicAuth.enabled`'
+    parameters:
+        QueueId:
+            name: id
+            in: path
+            required: true
+            description: Queue id of the message
+            schema:
+                type: string
+                example: 1578a823de00009fbb
+        Seq:
+            name: seq
+            in: path
+            required: true
+            description: Sequence number of the delivery within the message
+            schema:
+                type: string
+                example: '002'
+        Zone:
+            name: zone
+            in: path
+            required: true
+            schema:
+                type: string
+                example: default
+        AuthenticatedUser:
+            name: X-Authenticated-User
+            in: header
+            description: The user the message is submitted for
+            schema:
+                type: string
+        OriginatingIP:
+            name: X-Originating-IP
+            in: header
+            description: The IP address the message originates from
+            schema:
+                type: string
+        BlacklistInstance:
+            name: instanceId
+            in: query
+            schema:
+                type: string
+        BlacklistAddress:
+            name: address
+            in: query
+            description: The blocked source address
+            schema:
+                type: string
+        BlacklistDomain:
+            name: domain
+            in: query
+            description: The recipient domain
+            schema:
+                type: string
+    responses:
+        Success:
+            description: Done
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        properties:
+                            success:
+                                type: boolean
+                    example: { success: true }
+        Queued:
+            description: >-
+                The message is queued, or a plugin refused it with an SMTP response, which is then returned as `message`
+            content:
+                application/json:
+                    schema:
+                        oneOf:
+                            - type: object
+                              properties:
+                                  id:
+                                      type: string
+                                  from:
+                                      type: string
+                                  to:
+                                      type: array
+                                      items:
+                                          type: string
+                                  response:
+                                      type: string
+                            - type: object
+                              properties:
+                                  message:
+                                      type: string
+                    example:
+                        id: 1578a823de00009fbb
+                        from: sender@example.com
+                        to: [recipient1@example.com, recipient2@example.com]
+                        response: Message queued as 1578a823de00009fbb
+        MaildropDisabled:
+            description: '`api.maildrop` is not enabled'
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        NotQueued:
+            description: The message could not be queued
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example: { error: Failed to queue message }
+        IntakeTimeout:
+            description: The upload took longer than `queue.maxIntakeTime`, try again later
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        HookRefusal:
+            description: An `api:mail` hook refused the message with a status of its own, 4xx or 5xx
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        QueueError:
+            description: The queue is not initialized yet, or the database failed
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        NoMessage:
+            description: The message does not exist
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example: { error: Selected message does not exist }
+        BadFilter:
+            description: A filter is not a string, or no filter was given without `all=true`
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+    schemas:
+        Error:
+            type: object
+            properties:
+                error:
+                    type: string
+        Status:
+            type: object
+            properties:
+                status:
+                    type: string
+                    enum: [ok, starting, not ready]
+                components:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            name:
+                                type: string
+                            reason:
+                                type: string
+        Counter:
+            type: object
+            properties:
+                entries:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            key:
+                                type: string
+                                description: Zone
+                            value:
+                                type: integer
+                rows:
+                    type: integer
+                    description: Sum over the zones
+        QueuedDelivery:
+            type: object
+            properties:
+                id:
+                    type: string
+                zone:
+                    type: string
+                recipient:
+                    type: string
+                created:
+                    type: string
+                    format: date-time
+                queued:
+                    type: string
+                    format: date-time
+                deferred:
+                    type: integer
+                    description: Deferred attempts so far
+        Delivery:
+            type: object
+            properties:
+                id:
+                    type: string
+                seq:
+                    type: string
+                zone:
+                    type: string
+                recipient:
+                    type: string
+                status:
+                    type: string
+                    enum: [QUEUED, DEFERRED]
+                lock:
+                    type: object
+                    description: The in-memory lock of a delivery that is being sent
+                deferred:
+                    type: object
+                    description: Only for a deferred delivery
+                    properties:
+                        first:
+                            type: integer
+                        count:
+                            type: integer
+                        last:
+                            type: integer
+                        next:
+                            type: integer
+                        response:
+                            type: string
+        BlacklistEntry:
+            type: object
+            properties:
+                instanceId:
+                    type: string
+                address:
+                    type: string
+                domain:
+                    type: string
+                id:
+                    type: string
+                seq:
+                    type: string
+                response:
+                    type: string
+                created:
+                    type: string
+                    format: date-time
+                expires:
+                    type: string
+                    format: date-time
+            example:
+                instanceId: default
+                address: 192.0.2.10
+                domain: example.com
+                id: 18c8d4f1a3d0000001
+                seq: '001'
+                response: 554 5.7.1 Service unavailable; Client host [192.0.2.10] blocked
+                created: '2026-12-15T10:00:00.000Z'
+                expires: '2026-12-15T11:00:00.000Z'
+        SuppressionEntry:
+            type: object
+            properties:
+                id:
+                    type: string
+                created:
+                    type: string
+                    format: date-time
+                address:
+                    type: string
+                domain:
+                    type: string
+        Bounce:
+            type: object
+            properties:
+                id:
+                    type: string
+                to:
+                    type: string
+                returnPath:
+                    type: string
+                seq:
+                    type: string
+                category:
+                    type: string
+                time:
+                    type: string
+                response:
+                    type: string
+                fbl:
+                    type: string

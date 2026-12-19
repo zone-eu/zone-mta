@@ -9,6 +9,9 @@ const plugins = require('../lib/plugins');
 const readiness = require('../lib/readiness');
 const db = require('../lib/db');
 const EventEmitter = require('events');
+const fs = require('fs');
+const yaml = require('js-yaml');
+const packageData = require('../package.json');
 
 function invoke(api, routeName, body) {
     return new Promise((resolve, reject) => {
@@ -297,4 +300,59 @@ test('Send API answers an intake refusal with a retryable 503', (_t, finishTest)
             finishTest();
         }
     })();
+});
+
+test('The OpenAPI description lists every route the API serves and no other', () => {
+    let spec = yaml.load(fs.readFileSync(require.resolve('../openapi.yaml'), 'utf8'));
+
+    let served = new APIServer().server
+        .getDebugInfo()
+        .routes.map(route => `${route.method} ${route.path.replace(/:(\w+)/g, '{$1}')}`)
+        .filter(route => !/ \/(openapi\.|docs)/.test(route))
+        .sort();
+    let described = Object.entries(spec.paths)
+        .flatMap(([path, operations]) => Object.keys(operations).map(method => `${method} ${path}`))
+        .sort();
+    assert.deepStrictEqual(described, served);
+
+    let refs = JSON.stringify(spec).match(/"\$ref":"[^"]+"/g);
+    assert.ok(refs.length);
+    for (let ref of refs) {
+        let target = ref
+            .slice(8, -1)
+            .replace(/^#\//, '')
+            .split('/')
+            .reduce((node, key) => node && node[key], spec);
+        assert.ok(target, ref);
+    }
+});
+
+test('The OpenAPI description and the docs page are served without the API credentials', async t => {
+    let { url } = await startAPI(t, { basicAuth: { enabled: true, user: 'admin', pass: 'secret' }, docs: { enabled: true } });
+
+    let spec = await fetch(url + '/openapi.json');
+    assert.strictEqual(spec.status, 200);
+    assert.match(spec.headers.get('content-type'), /^application\/json/);
+    assert.strictEqual((await spec.json()).info.version, packageData.version);
+
+    let specYaml = await fetch(url + '/openapi.yaml');
+    assert.strictEqual(specYaml.status, 200);
+    assert.match(specYaml.headers.get('content-type'), /^application\/yaml/);
+    assert.match(await specYaml.text(), /^openapi: 3\.0\.3/);
+
+    let page = await fetch(url + '/docs');
+    assert.strictEqual(page.status, 200);
+    assert.match(await page.text(), /<rapi-doc spec-url="\/openapi\.yaml"/);
+    let script = await fetch(url + '/docs/rapidoc-min.js');
+    assert.strictEqual(script.status, 200);
+    assert.match(script.headers.get('content-type'), /^text\/javascript/);
+    await script.arrayBuffer();
+});
+
+test('The docs page is served only with api.docs.enabled', async t => {
+    let { url } = await startAPI(t, {});
+
+    assert.strictEqual((await fetch(url + '/openapi.json')).status, 200);
+    assert.strictEqual((await fetch(url + '/docs')).status, 404);
+    assert.strictEqual((await fetch(url + '/docs/rapidoc-min.js')).status, 404);
 });

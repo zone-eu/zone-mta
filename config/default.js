@@ -406,8 +406,15 @@ module.exports = {
         user: 'zone', // username for the static example auth url
         pass: 'test', // password for the static example auth url
 
-        // HTTP Basic Auth for the API. When enabled, every route except /health and /ready requires these
-        // credentials, /metrics included. The API refuses to start with it enabled and no credentials set
+        // API documentation page on /docs, for the OpenAPI description the API always serves on
+        // /openapi.yaml and /openapi.json
+        docs: {
+            enabled: false
+        },
+
+        // HTTP Basic Auth for the API. When enabled, every route except /health, /ready and the API
+        // description requires these credentials, /metrics included. The API refuses to start with it
+        // enabled and no credentials set
         basicAuth: {
             enabled: false,
             user: '',
