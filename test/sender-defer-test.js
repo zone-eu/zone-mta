@@ -45,10 +45,13 @@ test('DEFER carries the names the bounce plugin reports', async t => {
     });
 });
 
-test('A blacklist response is deferred also when the pool is exhausted, a bounce message is given up', () => {
+test('A blacklist response is deferred while a clean address is left, a bounce message is given up', () => {
     let sender = Object.create(Sender.prototype);
     assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, 'sender@example.com'), 'defer');
     assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, ''), 'reject');
+    // no address of the zone is clean for the domain on any instance
+    assert.equal(sender.blacklistAction({ category: 'blacklist', action: 'defer' }, 'sender@example.com', { noCleanAddress: true }), 'reject');
+    assert.equal(sender.blacklistAction({ category: 'network', action: 'defer' }, 'sender@example.com', { noCleanAddress: true }), 'defer');
     // other categories keep their rule
     assert.equal(sender.blacklistAction({ category: 'recipient', action: 'reject' }, 'sender@example.com'), 'reject');
     assert.equal(sender.blacklistAction({ category: 'network', action: 'defer' }, ''), 'defer');
