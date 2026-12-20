@@ -8,6 +8,8 @@ const QueueServer = require('../lib/queue-server');
 const QueueLocker = require('../lib/queue-locker');
 const config = require('@zone-eu/wild-config');
 const QueueClient = require('../lib/transport/client');
+const Blacklist = require('../lib/blacklist');
+const sendingZone = require('../lib/sending-zone');
 
 const LOCK_KEY = 'lock 1a2b3c 001';
 
@@ -187,4 +189,52 @@ test('PUSH with a malformed filesId is refused without throwing', async () => {
         await new Promise(resolve => queueServer.close(() => resolve()));
         Object.assign(config.queueServer, original);
     }
+});
+
+test('GET marks a delivery with no clean address left, a rejected blacklist response blocks its address', t => {
+    let blacklist = new Blacklist({ instanceId: 'test', mongodb: null, options: {} });
+    let added = [];
+    blacklist.add = data => added.push(data);
+    blacklist.entries.set(Blacklist.key('blocked.example', '192.0.2.1'), {
+        domain: 'blocked.example',
+        address: '192.0.2.1',
+        expires: new Date(Date.now() + 3600 * 1000)
+    });
+    blacklist.inventory = new Map([['testzone', new Set(['192.0.2.1'])]]);
+
+    let queueServer = new QueueServer();
+    queueServer.queue = { blacklist, locks: { releaseLockOwner: () => [] } };
+    queueServer.findNext = (zone, lockOwner, req, callback) => callback(null, { id: '1a2b3c', seq: '001', domain: req.domain });
+    queueServer.releaseDelivery = () => false;
+
+    let client = new EventEmitter();
+    let sent = [];
+    client.send = data => sent.push(data);
+    queueServer.server.emit('client', client);
+    client.onData({ cmd: 'HELLO', id: 'sender-1' }, () => false);
+    client.zone = new sendingZone.SendingZone('testzone', { pool: [{ address: '192.0.2.1' }] }, { get: () => false }, queueServer.queue);
+
+    // off by default
+    client.onData({ cmd: 'GET', req: 1, domain: 'blocked.example' }, () => false);
+    assert.strictEqual(sent[0].response.noCleanAddress, undefined);
+
+    t.after(() => {
+        config.blacklist.rejectOnNoCleanAddress = false;
+    });
+    config.blacklist.rejectOnNoCleanAddress = 'true';
+    client.onData({ cmd: 'GET', req: 2, domain: 'blocked.example' }, () => false);
+    client.onData({ cmd: 'GET', req: 3, domain: 'clean.example' }, () => false);
+    assert.strictEqual(sent[1].response.noCleanAddress, true);
+    assert.strictEqual(sent[2].response.noCleanAddress, undefined);
+
+    let release = (req, status) =>
+        client.onData({ cmd: 'RELEASE', req, id: '1a2b3c', seq: '001', domain: 'other.example', address: '192.0.2.1', status }, () => false);
+    release(4, { delivered: false, category: 'recipient', response: '550 no such user' });
+    release(5, { delivered: true, response: '250 ok' });
+    assert.deepStrictEqual(added, []);
+    release(6, { delivered: false, category: 'blacklist', response: '554 5.7.1 listed' });
+    assert.deepStrictEqual(
+        added.map(entry => [entry.domain, entry.address, entry.response]),
+        [['other.example', '192.0.2.1', '554 5.7.1 listed']]
+    );
 });

@@ -40,3 +40,31 @@ test('A zone lists the domains that block every address of its configured pool',
     let noPool = new sendingZone.SendingZone('no-pool', {}, false, { blacklist });
     assert.deepEqual(noPool.blockedDomains(), []);
 });
+
+test('No clean address only when every address the live instances deliver the zone from is blocked', () => {
+    let blacklist = blacklistWith([
+        ['all.example', '192.0.2.1'],
+        ['all.example', '192.0.2.2'],
+        ['some.example', '192.0.2.1']
+    ]);
+    // nothing known before the inventory is loaded
+    assert.equal(blacklist.noCleanAddress('zone', 'all.example'), false);
+
+    blacklist.inventory = new Map([['zone', new Set(['192.0.2.1', '192.0.2.2'])]]);
+    assert.equal(blacklist.noCleanAddress('zone', 'all.example'), true);
+    assert.equal(blacklist.noCleanAddress('zone', 'some.example'), false);
+    // a zone no live instance delivers
+    assert.equal(blacklist.noCleanAddress('other', 'all.example'), false);
+});
+
+test('A zone skips a blocked domain only while another instance has a clean address for it', () => {
+    let blacklist = blacklistWith([
+        ['all.example', '192.0.2.1'],
+        ['all.example', '192.0.2.2'],
+        ['some.example', '192.0.2.1']
+    ]);
+    blacklist.inventory = new Map([['pod-zone', new Set(['192.0.2.1', '192.0.2.2'])]]);
+    let zone = new sendingZone.SendingZone('pod-zone', { pool: [{ address: '192.0.2.1' }] }, false, { blacklist });
+    // 192.0.2.2 on the other instance is clean for some.example, none is for all.example
+    assert.deepEqual(zone.blockedDomains(), ['some.example']);
+});

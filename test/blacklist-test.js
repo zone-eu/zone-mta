@@ -64,16 +64,12 @@ test('Blacklist entries are stored in MongoDB and shared by every instance', { s
         }
     };
 
-    // the zone side of a deferral: a blacklist response blocks the source address for the domain
-    const block = (queue, address, domain) =>
-        new Promise((resolve, reject) =>
-            SendingZone.prototype.deferDelivery.call(
-                { queue: Object.assign(Object.create(queue), { deferDelivery: (delivery, ttl, responseData, callback) => callback(null, true) }) },
-                { id: 'message', seq: '001', domain },
-                60000,
-                { category: 'blacklist', address, response: '554 5.7.1 ' + address + ' is listed' },
-                err => (err ? reject(err) : resolve())
-            )
+    // the zone side of a deferral or a rejection: a blacklist response blocks the source address for the domain
+    const block = async (queue, address, domain) =>
+        SendingZone.prototype.blockAddress.call(
+            { queue },
+            { id: 'message', seq: '001', domain },
+            { category: 'blacklist', address, response: '554 5.7.1 ' + address + ' is listed' }
         );
 
     const ttlIndex = (await collection.indexes()).find(index => index.name === 'blacklist_expires');
