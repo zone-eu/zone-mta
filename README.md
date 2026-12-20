@@ -707,6 +707,12 @@ In your Prometheus config, the server should be linked like this:
 
 ![](https://cldup.com/GaUfMKE9zE.png)
 
+A plugin can register metrics of its own with `prom-client`. Only the master process serves `/metrics`, so a plugin running in a receiver or sender process sends its updates to the master, where the plugin has registered the same metric:
+
+```javascript
+app.getQueue().sendCommand({ cmd: 'COUNTMETRICS', metric: 'myplugin_refused', func: 'inc', labels: { reason: 'busy' }, value: 1 }, () => false);
+```
+
 The exposed metrics include a lot of different data but the most important ones would be the following:
 
 ##### zonemta_delivery_status
