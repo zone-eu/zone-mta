@@ -187,17 +187,94 @@ module.exports = {
             deferOnError: false
         },
 
-        // If enabled then checks message against a Rspamd server
+        // If enabled then checks message against a Rspamd server. With Rspamd in use, leave the antivirus
+        // plugins of ZoneMTA disabled and configure the scanners in Rspamd's antivirus module instead:
+        // ZoneMTA then sends each message out for scanning only once
         'core/rspamd': {
-            enabled: false, // ['receiver', 'main', 'sender'], // spam is checked in 'receiver' context, headers are added in 'sender' context
-            url: 'http://localhost:11333/check', // Rspamd API endpoint
-            interfaces: ['feeder'], // use ['*'] to scan messages from all interfaces
-            ignoreOrigins: [], // a list of source IP addresses to ignore spam results for
-            maxSize: 5 * 1024 * 1024, // do not check for spam if the message is very large
-            dropSpam: false, // if true then silently drop spam messages instead of rejecting
-            rewriteSubject: false // if true adds a [**SPAM**] prefix to mail subject
-            // ip: true // if true, then includes remote address in Rspamd input as the source IP
-            // ip: '1.2.3.4' // if not true but a string, then includes this value in Rspamd input as the source IP
+            // 'receiver' scans SMTP mail; 'main' pings Rspamd for /ready and scans 'api' and 'bounce' when they
+            // are in interfaces
+            enabled: false, // ['receiver', 'main'],
+            // SMTP interface names, 'api' for the HTTP API, 'bounce' for the bounces ZoneMTA generates itself
+            // (both in the 'main' context). ['*'] matches all of them, bounces included. Add 'api' when
+            // core/api-send is enabled. A trusted host that must skip the scan entirely connects to an SMTP
+            // interface not listed here; to scan it without acting on the verdict, whitelist its IP in Rspamd
+            // instead
+            interfaces: ['feeder'],
+            url: 'http://localhost:11333/checkv3', // Rspamd /checkv3 endpoint
+            // a Unix socket, e.g. '/run/rspamd/normal.sock', used in place of the host and port of url
+            socket: '',
+            tcpKeepAlive: true,
+            verifyCertificate: true, // false accepts any certificate from an https:// url
+            userAgent: 'zone-mta', // sent as User-Agent with /<ZoneMTA version> appended
+            zstd: {
+                // compress the message and decompress the reply with zstd, needs Node.js with zlib zstd support
+                enabled: true,
+                // higher levels barely shrink base64 of already compressed attachments, which is most of the
+                // bytes of a large message, and cost more CPU and memory per message being received
+                level: 3
+            },
+            // ms: TCP connect, TLS handshake, Rspamd not reading what is written, Rspamd silent once the
+            // message is sent, and the whole request
+            timeout: { connect: 3000, ssl: 3000, write: 30000, read: 60000, total: 100000 },
+            mtaName: '', // sent as the MTA name, the hostname when empty
+            // name of an entry of Rspamd's settings module, sent as settings_id when not empty. With settings
+            // for the message as well, Rspamd applies those in its place and keeps the id only to choose the
+            // symbols limited to it
+            settingsId: '',
+            // Rspamd settings sent with every scan when not empty, see https://docs.rspamd.com/configuration/settings
+            settings: {},
+            // merged into settings by authenticated login, objects merged and arrays replaced, in this order:
+            // 'example.com' (the domain and its subdomains, parent first), '@example.com' (that domain only),
+            // then the whole login as is, 'user@example.com' or 'user' when it has no domain
+            settingsByUser: {},
+            // Collects the whole message before the scan, so a refused message is never stored. Without
+            // it the message streams to Rspamd and the queue at once
+            buffer: {
+                enabled: true,
+                memory: {
+                    // bytes of one message kept in memory, a larger one moves to tmpDir
+                    messageSize: 4 * 1024 * 1024,
+                    // bytes held in memory by one process, so smtpInterfaces.*.processes times this per instance
+                    limits: { enabled: true, total: 256 * 1024 * 1024 }
+                },
+                tmpDir: {
+                    // without it everything stays in memory
+                    enabled: true,
+                    path: '', // defaults to the system temp directory
+                    filePrefix: 'zonemta-rspamd-',
+                    // the master removes files with filePrefix a crash left behind, once unchanged for 1.5 times
+                    // timeout.total
+                    autoCleanUp: true,
+                    // bytes of temp files of one process, so smtpInterfaces.*.processes times this per instance,
+                    // and the free space path must keep
+                    limits: { enabled: true, total: 5 * 1024 * 1024 * 1024, minFreeBytes: 256 * 1024 * 1024, minFreePercent: 20 }
+                }
+            },
+            // headers from Rspamd that are used to pick the sending zone (zones.*.routingHeaders) but are not
+            // added to the message
+            routeOnlyHeaders: [],
+            // Answer a failed scan with responses.failedScan; false accepts the message unscanned. A message
+            // larger than Rspamd's max_message (50 MiB by default) fails the scan, so keep
+            // smtpInterfaces.*.maxSize and api.maxBodySize within it
+            deferFailedScan: true,
+            // with deferFailedScan, the master pings Rspamd and reports it in /ready
+            readiness: {
+                interval: 1000,
+                // e.g. 'http://localhost:11333/ping', used as is; when empty, /ping where scans go: through
+                // socket when it is set, else on the host and port of url
+                url: ''
+            },
+            // "<code> <status> <message>"; Rspamd's messages.smtp_message replaces the message of reject and
+            // tempfail. Of Rspamd's actions reject and soft reject are refused, discard drops the message, any
+            // other action accepts it
+            responses: {
+                reject: { code: 554, status: '5.7.1', message: 'Spam message rejected' },
+                tempfail: { code: 451, status: '4.7.1', message: 'Try again later' }, // soft reject
+                failedScan: { code: 451, status: '4.3.0', message: 'Try again later' },
+                noRoom: { code: 452, status: '4.3.1', message: 'Insufficient system storage' },
+                noRoomAtConnect: { code: 421, status: '4.3.1', message: 'Insufficient system storage, try again later' },
+                tmpWriteFailed: { code: 451, status: '4.3.0', message: 'Try again later' }
+            }
         },
 
         // Rewrite MAIL FROM address using SRS
