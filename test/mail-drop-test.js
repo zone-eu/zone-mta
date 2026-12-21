@@ -32,12 +32,12 @@ function buildMessage() {
     return Buffer.from(lines.join('\r\n'));
 }
 
-function createQueue() {
+function createQueue(storeError) {
     return {
         store(id, stream, callback) {
             stream.on('data', () => false);
             stream.once('error', err => callback(err));
-            stream.once('end', () => callback(null, id));
+            stream.once('end', () => callback(storeError || null, id));
         },
         removeMessage(id, callback) {
             setImmediate(callback);
@@ -53,7 +53,7 @@ function createQueue() {
 
 // Feeds the message the way smtp-server does: honours backpressure and needs the stream to be
 // consumed to the end before the client is answered
-function runDrop(analyzers, maxSize, failLater, done) {
+function runDrop(analyzers, maxSize, failLater, done, queue) {
     let originalHandler = plugins.handler;
     let originalLevel = log.level;
     log.level = 'silent';
@@ -72,7 +72,8 @@ function runDrop(analyzers, maxSize, failLater, done) {
     handler.load(() => {
         plugins.handler = handler;
 
-        let result = { thrown: false };
+        let result = { thrown: false, logged: [] };
+        handler.remotelog = (id, seq, action, data) => result.logged.push({ action, data });
         let timer = null;
         let finished = false;
 
@@ -106,7 +107,7 @@ function runDrop(analyzers, maxSize, failLater, done) {
         sizeLimiter.on('error', () => stream.resume());
         stream.pipe(sizeLimiter);
 
-        new MailDrop(createQueue()).add({ id: 'test', from: 'sender@example.com', to: ['recipient@example.com'] }, sizeLimiter, err => {
+        new MailDrop(queue || createQueue()).add({ id: 'test', from: 'sender@example.com', to: ['recipient@example.com'] }, sizeLimiter, err => {
             result.err = err;
         });
 
@@ -161,6 +162,46 @@ test('Message over the MIME node limit is rejected permanently with the reason',
         assert.match(result.err.message, /child nodes/);
         finishTest();
     });
+});
+
+test('A refused message is logged with the response code it was refused with', (_t, finishTest) => {
+    runDrop([], 30 * 1024 * 1024, false, result => {
+        let entry = result.logged.find(entry => entry.action === 'NOQUEUE');
+        assert.equal(entry.data.responseCode, 552);
+        assert.match(entry.data.error, /child nodes/);
+        finishTest();
+    });
+});
+
+test('A message over the size limit is logged as a refusal with its response code', (_t, finishTest) => {
+    let maxChildNodes = config.queue.maxChildNodes;
+    config.queue.maxChildNodes = 2000;
+    runDrop([], 1024 * 1024, false, result => {
+        config.queue.maxChildNodes = maxChildNodes;
+        assert.equal(result.err && result.err.code, 'EMAXSIZE');
+        let entry = result.logged.find(entry => entry.action === 'NOQUEUE');
+        assert.equal(entry.data.responseCode, 552);
+        assert.match(entry.data.error, /maximum message size/);
+        finishTest();
+    });
+});
+
+test('A message that could not be stored is logged without a response code', (_t, finishTest) => {
+    let maxChildNodes = config.queue.maxChildNodes;
+    config.queue.maxChildNodes = 2000;
+    runDrop(
+        [],
+        30 * 1024 * 1024,
+        false,
+        result => {
+            config.queue.maxChildNodes = maxChildNodes;
+            let entry = result.logged.find(entry => entry.action === 'NOQUEUE');
+            assert.equal(entry.data.error, 'connection closed');
+            assert.ok(!('responseCode' in entry.data));
+            finishTest();
+        },
+        createQueue(new Error('connection closed'))
+    );
 });
 
 test('Message over the MIME node limit and the size limit does not throw', (_t, finishTest) => {
