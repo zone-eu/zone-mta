@@ -208,6 +208,8 @@ Child processes that handle actual delivery keep a TCP connection up against the
 
 The deliveries of a sender process that crashed or lost its connection are unlocked as soon as the connection closes, including one it asked for just before, and are retried right away instead of after the hour-long lock timeout. A message the remote server had already received when the sender went away may therefore be sent again, as before, only sooner.
 
+A message received over SMTP or the HTTP API is not delivered before its client has been answered. Its deliveries are queued on hold and released once the answer is given. If the client is gone by then, or the message could not be queued in full, the message is removed with its deliveries, and the client, which got no answer or a 4xx, sends it again. If the receiving process dies before the answer, the garbage collector removes the message a few minutes later. A release that is lost, because the process died right after the answer or the write failed twice, only delays the message: it is delivered once `queue.releaseHoldTime` (5 minutes by default, at least 3 minutes) has passed. An answer that reached the socket but never reached the client cannot be detected, so that client may still send the message again.
+
 Messages might get lost if the database gets into a corrupted state and it is not possible to recover data from it.
 
 ### Graceful shutdown

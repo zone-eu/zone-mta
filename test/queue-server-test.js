@@ -188,3 +188,63 @@ test('PUSH with a malformed filesId is refused without throwing', async () => {
         Object.assign(config.queueServer, original);
     }
 });
+
+test('A held PUSH returns its hold, and UNHOLD and DISCARD reach the queue', async () => {
+    let original = Object.assign({}, config.queueServer);
+    Object.assign(config.queueServer, { enabled: false, port: 0, host: '127.0.0.1' });
+
+    let queueServer = new QueueServer();
+    let holdUntil = new Date(Date.now() + 5 * 60 * 1000);
+    let calls = [];
+    queueServer.setQueue({
+        push: (id, envelope, callback, filesId, hold) => {
+            calls.push(['push', id, hold]);
+            callback(null, id, hold && holdUntil);
+        },
+        releaseMessage: (id, until, callback) => {
+            calls.push(['release', id, until.getTime()]);
+            callback();
+        },
+        discardMessage: (id, filesId, callback) => {
+            calls.push(['discard', id, String(filesId)]);
+            callback();
+        }
+    });
+    try {
+        await new Promise((resolve, reject) => queueServer.start(err => (err ? reject(err) : resolve())));
+
+        let client = new QueueClient({ host: '127.0.0.1', port: queueServer.server.server.address().port });
+        let waiting = new Map();
+        client.onData = (data, next) => {
+            next();
+            if (waiting.has(data.req)) {
+                waiting.get(data.req)(data);
+            }
+        };
+        await new Promise((resolve, reject) => client.connect(err => (err ? reject(err) : resolve())));
+        let req = 0;
+        let request = command =>
+            new Promise(resolve => {
+                waiting.set(++req, resolve);
+                client.send(Object.assign({ req }, command));
+            });
+
+        assert.strictEqual((await request({ cmd: 'PUSH', id: 'held', envelope: {}, hold: true })).response, holdUntil.toISOString());
+        assert.strictEqual((await request({ cmd: 'PUSH', id: 'plain', envelope: {} })).response, true);
+        assert.strictEqual((await request({ cmd: 'UNHOLD', id: 'held', holdUntil: holdUntil.toISOString() })).response, true);
+        assert.strictEqual((await request({ cmd: 'UNHOLD', id: 'held', holdUntil: 'never' })).error, 'Invalid hold');
+        assert.strictEqual((await request({ cmd: 'DISCARD', id: 'held', filesId: '0123456789abcdef01234567' })).response, true);
+        assert.strictEqual((await request({ cmd: 'DISCARD', id: 'held', filesId: 'x' })).error, 'Invalid filesId');
+
+        assert.deepStrictEqual(calls, [
+            ['push', 'held', true],
+            ['push', 'plain', false],
+            ['release', 'held', holdUntil.getTime()],
+            ['discard', 'held', '0123456789abcdef01234567']
+        ]);
+        client.close();
+    } finally {
+        await new Promise(resolve => queueServer.close(() => resolve()));
+        Object.assign(config.queueServer, original);
+    }
+});

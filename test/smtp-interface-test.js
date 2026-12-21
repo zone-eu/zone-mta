@@ -347,7 +347,7 @@ test('A scan that fails mid-DATA under a pass policy stores the whole message', 
             // the scan gives up after the first chunk and the rest goes on to the store unscanned
             source.on('data', chunk => stored.push(chunk));
             source.once('error', err => callback(err));
-            source.once('end', () => callback(null, 'Message queued as envelope-id'));
+            source.once('end', () => callback(null, 'Message queued as envelope-id', { release() {}, discard() {} }));
         }
     });
     await waitFor(/\r\n250 Message queued as envelope-id/);
@@ -595,3 +595,96 @@ test('disconnect during DATA hooks never opens a message pipeline', (_t, finishT
     }
     finishTest();
 });
+
+// Runs one message through handleMessage with a maildrop that queues it, and reports the answer
+// and what became of the held deliveries. outcome is 'answered', 'gone' before the answer, or
+// 'unwritten' when the answer did not reach the socket
+function queueHeld(outcome, callback) {
+    let originalHandler = plugins.handler;
+    plugins.handler = { runHooks: (name, args, cb) => cb() };
+    let smtpInterface = new SMTPInterface('feeder', { name: 'feeder' }, false);
+    let stream = new PassThrough();
+    let replyable = true;
+    let session = { envelope: { rcptTo: [] }, canReply: () => replyable };
+    let steps = [];
+    smtpInterface.maildrop = {
+        add: (envelope, source, done, options) => {
+            steps.push('hold ' + !!(options && options.hold));
+            source.resume();
+            source.once('end', () => {
+                if (outcome === 'gone') {
+                    replyable = false;
+                }
+                done(null, 'Message queued as envelope-id', {
+                    release: () => steps.push('release'),
+                    discard: () => steps.push('discard')
+                });
+            });
+        }
+    };
+    smtpInterface.handleMessage(stream, session, (err, message, onReply) => {
+        steps.push(err ? 'error' : 'answer');
+        onReply(outcome === 'unwritten' ? new Error('write EPIPE') : null);
+    });
+    stream.end('Subject: test\r\n\r\nbody\r\n');
+    setTimeout(() => {
+        plugins.handler = originalHandler;
+        callback(steps);
+    }, 50);
+}
+
+test('a message is released once its client is answered', (_t, finishTest) => {
+    queueHeld('answered', steps => {
+        assert.deepEqual(steps, ['hold true', 'answer', 'release']);
+        finishTest();
+    });
+});
+
+test('a message whose client is gone before the answer is discarded', (_t, finishTest) => {
+    queueHeld('gone', steps => {
+        assert.deepEqual(steps, ['hold true', 'discard']);
+        finishTest();
+    });
+});
+
+test('a message whose answer did not reach the socket is discarded', (_t, finishTest) => {
+    queueHeld('unwritten', steps => {
+        assert.deepEqual(steps, ['hold true', 'answer', 'discard']);
+        finishTest();
+    });
+});
+
+for (let [how, event, leave] of [
+    ['closed the connection', 'close', socket => socket.destroy()],
+    ['closed its side', 'end', socket => socket.end()]
+]) {
+    test(`A message whose client ${how} before onClose ran is discarded`, async t => {
+        let steps = [];
+        let { smtpInterface, socket, within } = await openDataSession(t, {
+            add(envelope, source, callback, options) {
+                steps.push('hold ' + !!(options && options.hold));
+                source.resume();
+                source.once('end', () => {
+                    let connection = [...smtpInterface.server.connections][0];
+                    // the answer is decided in the same tick the socket event arrives, before
+                    // smtp-server reports the close to onClose
+                    connection._socket.once(event, () =>
+                        callback(null, 'Message queued as envelope-id', {
+                            release: () => steps.push('release'),
+                            discard: () => steps.push('discard')
+                        })
+                    );
+                    leave(socket);
+                });
+            }
+        });
+        socket.write('Subject: test\r\n\r\nbody\r\n.\r\n');
+        await within(
+            new Promise(resolve => {
+                let check = () => (steps.length > 1 ? resolve() : setTimeout(check, 10));
+                check();
+            })
+        );
+        assert.deepEqual(steps, ['hold true', 'discard']);
+    });
+}

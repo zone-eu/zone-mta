@@ -298,3 +298,38 @@ test('Send API answers an intake refusal with a retryable 503', (_t, finishTest)
         }
     })();
 });
+
+for (let gone of [false, true]) {
+    test('Send API ' + (gone ? 'discards a message whose client is gone' : 'releases a message once its client is answered'), async t => {
+        let originalHandler = plugins.handler;
+        plugins.handler = { runHooks: (name, args, cb) => setImmediate(() => cb(null)) };
+        t.after(() => {
+            plugins.handler = originalHandler;
+        });
+        let api = new APIServer();
+        api.setQueue({ seqIndex: { get: () => 'test-id' } });
+
+        for (let routeName of ['postsend', 'postsendraw']) {
+            let steps = [];
+            api.maildrop.add = (envelope, source, callback, options) => {
+                steps.push('hold ' + !!(options && options.hold));
+                setImmediate(() =>
+                    callback(null, 'Message queued as test-id', {
+                        release: () => steps.push('release'),
+                        discard: () => steps.push('discard')
+                    })
+                );
+            };
+            let req = {
+                body: { from: 'sender@example.com', to: 'recipient@example.com', subject: 'Test', text: 'Message body' },
+                connection: { remoteAddress: '127.0.0.1' },
+                socket: { destroyed: gone },
+                header: () => false
+            };
+            let res = { json: statusCode => steps.push('answer ' + statusCode) };
+            let handler = api.server.router._registry._routes[routeName].chain._stack[0];
+            await new Promise(resolve => handler(req, res, resolve));
+            assert.deepEqual(steps, gone ? ['hold true', 'discard'] : ['hold true', 'answer 200', 'release'], routeName);
+        }
+    });
+}
