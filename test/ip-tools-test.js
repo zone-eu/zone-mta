@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const dns = require('dns');
+const path = require('path');
+const { execFileSync } = require('child_process');
 const config = require('@zone-eu/wild-config');
 
 // ip-tools captures this setting when loaded. Exercise caching regardless of local config.
@@ -53,4 +55,16 @@ test('Routes the mx-connect resolver through the patched DNS API', async () => {
     } finally {
         dns.resolve = originalResolve;
     }
+});
+
+test('Uses the nameservers from the dns section', () => {
+    const script = [
+        "const config = require('@zone-eu/wild-config');",
+        "config.dns.nameservers = ['192.0.2.53'];",
+        "require('./lib/ip-tools');",
+        "process.stdout.write(JSON.stringify(require('dns').getServers()));"
+    ].join('\n');
+    const servers = JSON.parse(execFileSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8' }));
+
+    assert.deepStrictEqual(servers, ['192.0.2.53']);
 });
