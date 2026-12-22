@@ -298,3 +298,52 @@ test('Send API answers an intake refusal with a retryable 503', (_t, finishTest)
         }
     })();
 });
+
+test('Send API passes the Retry-After of a hook refusal to the client', async () => {
+    let originalHandler = plugins.handler;
+    let api = new APIServer();
+
+    api.setQueue({
+        seqIndex: {
+            get() {
+                return 'test-id';
+            }
+        }
+    });
+
+    plugins.handler = {
+        runHooks(name, args, callback) {
+            let err = new Error('Service busy, try again later');
+            err.responseCode = 503;
+            err.retryAfter = 30;
+            setImmediate(() => callback(err));
+        }
+    };
+
+    try {
+        let headers = {};
+        let response = await new Promise((resolve, reject) => {
+            let req = {
+                body: { from: 'sender@example.com', to: 'recipient@example.com', subject: 'Test', text: 'Message body' },
+                connection: { remoteAddress: '127.0.0.1' },
+                header() {
+                    return false;
+                }
+            };
+            let res = {
+                setHeader(name, value) {
+                    headers[name] = value;
+                },
+                json(statusCode, body) {
+                    resolve({ statusCode, body });
+                }
+            };
+            api.server.router._registry._routes.postsend.chain._stack[0](req, res, err => err && reject(err));
+        });
+
+        assert.deepStrictEqual(response, { statusCode: 503, body: { error: 'Service busy, try again later' } });
+        assert.deepStrictEqual(headers, { 'Retry-After': '30' });
+    } finally {
+        plugins.handler = originalHandler;
+    }
+});
