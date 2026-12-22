@@ -7,7 +7,7 @@ const child_process = require('node:child_process');
 const config = require('@zone-eu/wild-config');
 const Blacklist = require('../lib/blacklist');
 const Headers = require('@zone-eu/mailsplit').Headers;
-const { SendingZone, findByHeaders, getDeferTimes, getMaxQueueTime } = require('../lib/sending-zone');
+const { SendingZone, DomainConfig, findByHeaders, getDeferTimes, getMaxQueueTime } = require('../lib/sending-zone');
 const log = require('npmlog');
 
 test('#speedometer spaces sequential deliveries evenly', () => {
@@ -272,4 +272,23 @@ test('A blacklisted delivery waits for the first block to end when every pool ad
     defer();
     let ttl = deferred.pop();
     assert.ok(ttl > 29 * 60 * 1000 && ttl <= 30 * 60 * 1000, `ttl ${ttl}`);
+});
+
+test('#domainConfig falls back to the default entry for an unlisted domain', () => {
+    let domainConfig = new DomainConfig({
+        default: { maxConnections: 10, disabledAddresses: ['192.0.2.1'] },
+        'example.com': { maxConnections: 2 }
+    });
+
+    assert.strictEqual(domainConfig.get('example.com', 'maxConnections'), 2);
+    assert.strictEqual(domainConfig.get('example.net', 'maxConnections'), 10);
+    assert.deepStrictEqual(domainConfig.get('example.net', 'disabledAddresses'), ['192.0.2.1']);
+    assert.ok(!domainConfig.domains.has('default'));
+});
+
+test('#domainConfig keeps its built-in defaults without a default entry', () => {
+    let domainConfig = new DomainConfig({ 'example.com': { maxConnections: 2 } });
+
+    assert.strictEqual(domainConfig.get('example.net', 'maxConnections'), 5);
+    assert.deepStrictEqual(domainConfig.get('example.net', 'disabledAddresses'), []);
 });
