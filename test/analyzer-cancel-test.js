@@ -13,7 +13,8 @@ function loadAnalyzer(plugin, config, hooks) {
     let analyzer;
     let app = {
         config: Object.assign({ interfaces: ['*'], ignoreOrigins: [] }, config),
-        logger: { info: () => false, error: () => false, verbose: () => false },
+        logger: { info: () => false, warn: () => false, error: () => false, verbose: () => false },
+        setReady: () => false,
         remotelog: () => false,
         addAnalyzerHook: hook => {
             analyzer = hook;
@@ -66,7 +67,8 @@ test('core/rspamd cancels its request when the message fails', async t => {
 
     await failMidMessage(
         t,
-        loadAnalyzer(rspamd, { url: 'http://127.0.0.1:' + port + '/check' }),
+        // streamed: a buffered scan opens its request only once the message is in
+        loadAnalyzer(rspamd, { url: 'http://127.0.0.1:' + port + '/checkv3', buffer: { enabled: false } }),
         new Promise(resolve => {
             opened = resolve;
         })
