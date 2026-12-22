@@ -8,6 +8,7 @@ const QueueServer = require('../lib/queue-server');
 const QueueLocker = require('../lib/queue-locker');
 const config = require('@zone-eu/wild-config');
 const QueueClient = require('../lib/transport/client');
+const { errorReply, replyError } = require('../lib/transport/errors');
 
 const LOCK_KEY = 'lock 1a2b3c 001';
 
@@ -187,4 +188,53 @@ test('PUSH with a malformed filesId is refused without throwing', async () => {
         await new Promise(resolve => queueServer.close(() => resolve()));
         Object.assign(config.queueServer, original);
     }
+});
+
+test('a coded error from a command reaches the child with its name and responseCode', async () => {
+    let original = Object.assign({}, config.queueServer);
+    Object.assign(config.queueServer, { enabled: false, port: 0, host: '127.0.0.1' });
+
+    let queueServer = new QueueServer();
+    queueServer.setQueue({
+        push: (id, envelope, callback) => {
+            let err = new Error('Message transfer took too long, try again later');
+            err.name = 'IntakeTimeout';
+            err.responseCode = 451;
+            callback(err);
+        }
+    });
+    try {
+        await new Promise((resolve, reject) => queueServer.start(err => (err ? reject(err) : resolve())));
+
+        let client = new QueueClient({ host: '127.0.0.1', port: queueServer.server.server.address().port });
+        let reply = new Promise(resolve => {
+            client.onData = (data, next) => {
+                next();
+                resolve(data);
+            };
+        });
+        await new Promise((resolve, reject) => client.connect(err => (err ? reject(err) : resolve())));
+        client.send({ cmd: 'PUSH', req: 1, id: 'msg1', envelope: {} });
+
+        let err = replyError(await reply);
+        assert.ok(err instanceof Error);
+        assert.strictEqual(err.message, 'Message transfer took too long, try again later');
+        assert.strictEqual(err.name, 'IntakeTimeout');
+        assert.strictEqual(err.responseCode, 451);
+        client.close();
+    } finally {
+        await new Promise(resolve => queueServer.close(() => resolve()));
+        Object.assign(config.queueServer, original);
+    }
+});
+
+test('an uncoded error keeps only its message across IPC', () => {
+    let reply = errorReply(7, new Error('connection lost'));
+    assert.deepStrictEqual(reply, { req: 7, error: 'connection lost' });
+
+    let err = replyError(reply);
+    assert.strictEqual(err.message, 'connection lost');
+    assert.strictEqual(err.name, 'Error');
+    assert.strictEqual(err.responseCode, undefined);
+    assert.strictEqual(replyError({ req: 7, response: true }), null);
 });
