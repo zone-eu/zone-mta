@@ -147,6 +147,30 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         await invoke(queue, 'push', id, { ...envelope, to: ['drop@example.com', 'keep@example.com'] });
         assert.equal((await invoke(queue, 'count', zone, 'active')).rows, 2);
         assert.equal((await invoke(queue, 'listQueued', zone, 'active', null, 0, 10)).length, 2);
+        const byRecipient = await invoke(queue, 'listQueued', zone, 'active', { recipient: -1 }, 0, 10, { q: 'EXAMPLE.com' });
+        assert.deepEqual(
+            byRecipient.map(entry => [entry.recipient, entry.from, entry.seq]),
+            [
+                ['keep@example.com', 'sender@example.net', '002'],
+                ['drop@example.com', 'sender@example.net', '001']
+            ]
+        );
+        assert.deepEqual(await invoke(queue, 'listQueued', zone, 'active', null, 0, 10, { recipient: 'keep', from: 'sender@' }), [
+            byRecipient[0]
+        ]);
+        assert.deepEqual(await invoke(queue, 'listQueued', zone, 'active', null, 0, 10, { from: 'other' }), []);
+        assert.deepEqual(await invoke(queue, 'countQueued', zone, 'active', { recipient: 'keep' }), { total: 1, capped: false });
+        assert.deepEqual(await invoke(queue, 'countQueued', zone, 'active', {}), { total: 2, capped: false });
+        const listing = await (await fetch(url.replace('/suppressionlist', `/queued/active/${zone}?recipient=keep&sort=from`))).json();
+        assert.deepEqual(listing, { zone, type: 'queued', total: 1, totalCapped: false, list: [byRecipient[0]] });
+
+        const capZone = 'capped';
+        await deliveries.insertMany(
+            Array.from({ length: 10001 }, (_, i) => ({ id: 'cap' + i, seq: '001', sendingZone: capZone, recipient: `r${i}@example.com`, queued: new Date(0), created: new Date(0) }))
+        );
+        assert.deepEqual(await invoke(queue, 'countQueued', capZone, 'active', { recipient: 'example' }), { total: 10000, capped: true });
+        assert.deepEqual(await invoke(queue, 'countQueued', capZone, 'active', {}), { total: 10001, capped: false });
+        await deliveries.deleteMany({ sendingZone: capZone });
 
         const delivery = await invoke(queue, 'shift', zone);
         assert.equal(delivery.recipient, 'keep@example.com');
