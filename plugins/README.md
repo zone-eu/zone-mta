@@ -114,7 +114,7 @@ To use these hooks you need to set `enabled` `'main'` or `['main',...]`
 -   **'app:ready'** with no arguments, called once in the master process when the queue is initialized, the sending zones and SMTP interfaces are started and the plugins of the master are loaded. Receiver processes load their plugins on their own, so use the `/ready` API endpoint when you need to know that the whole instance takes mail
 -   **'app:shutdown'** with arguments `code`, called in the master process when it starts shutting down (SIGTERM or SIGINT), before it stops accepting connections. Use it for example to take the instance out of a load balancer. The shutdown waits for the hooks for at most `exitFlushTimeout` and then goes on, `shutdownTimeout` counts from there
 
--   **'api:mail'** with arguments `envelope`, `session`, called when an email is dropped to HTTP
+-   **'api:mail'** with arguments `envelope`, `session`, called when an email is dropped to HTTP. An error with a `responseCode` from 400 to 599 is answered with that HTTP status and the error message; set `retryAfter` in seconds to also send a `Retry-After` header
 -   **'queue:bounce'** with arguments `bounce` called when a message bounced and is no longer queued for delivery
 -   **'queue:release'** with arguments `zone`, `data` called when a message was removed from the queue
 -   **'queue:route'** with arguments `envelope`, `routing` called before a message entry is stored to message index. This is your last chance to edit message routing for a single recipient. Message for this specific recipient is routed to `routing.deliveryZone`. If this zone does not exist, then your message is never sent and sits in the queue forever.
