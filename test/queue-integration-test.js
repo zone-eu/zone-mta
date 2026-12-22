@@ -149,10 +149,10 @@ test('Queue and cache operations with MongoDB and Redis', { skip: !hasTestServic
         assert.equal((await invoke(queue, 'listQueued', zone, 'active', null, 0, 10)).length, 2);
         const byRecipient = await invoke(queue, 'listQueued', zone, 'active', { recipient: -1 }, 0, 10, { q: 'EXAMPLE.com' });
         assert.deepEqual(
-            byRecipient.map(entry => [entry.recipient, entry.from]),
+            byRecipient.map(entry => [entry.recipient, entry.from, entry.seq]),
             [
-                ['keep@example.com', 'sender@example.net'],
-                ['drop@example.com', 'sender@example.net']
+                ['keep@example.com', 'sender@example.net', '002'],
+                ['drop@example.com', 'sender@example.net', '001']
             ]
         );
         assert.deepEqual(await invoke(queue, 'listQueued', zone, 'active', null, 0, 10, { recipient: 'keep', from: 'sender@' }), [

@@ -417,6 +417,7 @@ The response includes the number of matching deliveries and an array of messages
     "list": [
         {
             "id": "157ca04cd5c000ddea",
+            "seq": "001",
             "zone": "default",
             "from": "sender@example.com",
             "recipient": "example@example.com",
