@@ -406,19 +406,40 @@ curl http://localhost:8080/queued/active/default
 
 Replace _active_ with _deferred_ to get the list of deferred messages.
 
-The response includes an array of messages
+The response includes the number of matching deliveries and an array of messages
 
 ```json
 {
+    "zone": "default",
+    "type": "queued",
+    "total": 1,
+    "totalCapped": false,
     "list": [
         {
             "id": "157ca04cd5c000ddea",
             "zone": "default",
-            "recipient": "example@example.com"
+            "from": "sender@example.com",
+            "recipient": "example@example.com",
+            "user": "smtp-user",
+            "created": "2026-01-01T00:00:00.000Z",
+            "queued": "2026-01-01T00:00:00.000Z",
+            "deferred": 1,
+            "response": "451 4.3.0 Try again later"
         }
     ]
 }
 ```
+
+Query parameters:
+
+-   `start` and `pageSize` page through the list, `pageSize` is 1000 at most
+-   `sort` is one of `id` (default), `created`, `queued`, `from`, `recipient` or `response`, and `order` is `desc` (default) or `asc`
+-   `q` matches the sender or the recipient, `from`, `recipient` and `response` match their own field. All four match a part of the value, ignoring case
+-   `user` matches the authenticated user exactly
+
+Filters are combined, and a delivery must match all of them. Messages queued before `from` and `user` were stored with each delivery match neither filter and list them as `null`.
+
+A match on part of a value cannot use an index, so a filtered listing reads the deliveries of the zone one by one. It stops after 15 seconds with an error, and its `total` stops at 10000: `totalCapped` is then `true`. Without a filter `total` is exact.
 
 #### Message status in Queue
 
