@@ -21,6 +21,7 @@ const Sender = require('../lib/sender');
 const crypto = require('crypto');
 
 const QueueClient = require('../lib/transport/client');
+const { replyError } = require('../lib/transport/errors');
 const queueClient = new QueueClient(config.queueServer);
 const RemoteQueue = require('../lib/remote-queue');
 const ConnectionPool = require('../lib/connection-pool');
@@ -199,7 +200,7 @@ queueClient.connect(err => {
         if (responseHandlers.has(data.req)) {
             callback = responseHandlers.get(data.req);
             responseHandlers.delete(data.req);
-            setImmediate(() => callback(data.error ? new Error(data.error) : null, !data.error && data.response));
+            setImmediate(() => callback(replyError(data), !data.error && data.response));
         }
         next();
     };

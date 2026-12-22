@@ -20,6 +20,7 @@ plugins.init('receiver');
 const SMTPInterface = require('../lib/smtp-interface');
 
 const QueueClient = require('../lib/transport/client');
+const { replyError } = require('../lib/transport/errors');
 const queueClient = new QueueClient(config.queueServer);
 const RemoteQueue = require('../lib/remote-queue');
 
@@ -182,7 +183,7 @@ queueClient.connect(err => {
         if (responseHandlers.has(data.req)) {
             callback = responseHandlers.get(data.req);
             responseHandlers.delete(data.req);
-            setImmediate(() => callback(data.error ? data.error : null, !data.error && data.response));
+            setImmediate(() => callback(replyError(data), !data.error && data.response));
         }
         next();
     };
