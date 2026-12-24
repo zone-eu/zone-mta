@@ -782,7 +782,7 @@ Every instance that reports them runs the same queries against the same queue, s
 
 ##### zonemta_blacklisted
 
-`zonemta_blacklisted` exposes a gauge about currently blacklisted domain:localAddress combos of this instance, so a sum over instances counts every entry once. An entry is kept for `blacklist.ttl`, 1 hour by default.
+`zonemta_blacklisted` exposes a gauge per local address (label `address`) with the number of recipient domains that currently block it. An address that no domain blocks is not reported. Only an instance that delivers at least one zone itself reports the gauge, so an intake instance (`queueServer.enabled: false`, or every zone with `disabledDelivery`) does not. The blacklist is shared by every instance on the database, so each reporting instance has the same values: aggregate them with `max by (address)`, not `sum`. An entry is kept for `blacklist.ttl`, 1 hour by default.
 
 ##### zonemta_connection_reuses
 
