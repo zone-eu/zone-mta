@@ -5,11 +5,12 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const config = require('@zone-eu/wild-config');
+const promClient = require('prom-client');
 
 const db = require('../lib/db');
 const MailQueue = require('../lib/mail-queue');
 const APIServer = require('../lib/api-server');
-const { SendingZone } = require('../lib/sending-zone');
+const { SendingZone, list: sendingZoneList } = require('../lib/sending-zone');
 
 const hasTestServices = process.env.APPCONF_dbs_mongo && process.env.APPCONF_dbs_redis;
 const invoke = (obj, method, ...args) => promisify(obj[method]).call(obj, ...args);
@@ -86,13 +87,39 @@ test('Blacklist entries are stored in MongoDB and shared by every instance', { s
 
         // at once on the reporting instance
         assert.deepEqual(first.blacklist.addresses('example.com').sort(), ['192.0.2.10', '192.0.2.11']);
-        assert.equal(first.blacklist.count(), 2);
+        assert.deepEqual([...first.blacklist.countByAddress()].sort(), [
+            ['192.0.2.10', 1],
+            ['192.0.2.11', 1]
+        ]);
 
         // on the others from the next reload
         await stored(3);
         await second.blacklist.reload();
         assert.deepEqual(second.blacklist.addresses('example.com').sort(), ['192.0.2.10', '192.0.2.11']);
         assert.deepEqual(second.blacklist.addresses('example.org'), ['192.0.2.10']);
+
+    });
+
+    await t.test('Only an instance that delivers a zone reports the blocked addresses', async () => {
+        const reported = async () => {
+            await second.queueCounterUpdate();
+            const gauge = await promClient.register.getSingleMetric('zonemta_blacklisted').get();
+            return gauge.values.map(value => [value.labels.address, value.value]).sort();
+        };
+        const zones = sendingZoneList();
+        try {
+            zones.set('blacklisted', { disabledDelivery: true });
+            assert.deepEqual(await reported(), []);
+
+            // one series per address, valued by the domains that block it
+            zones.set('blacklisted', { disabledDelivery: false });
+            assert.deepEqual(await reported(), [
+                ['192.0.2.10', 2],
+                ['192.0.2.11', 1]
+            ]);
+        } finally {
+            zones.delete('blacklisted');
+        }
     });
 
     await t.test('The same address and domain is stored once, whichever instance reports it', async () => {
@@ -159,7 +186,7 @@ test('Blacklist entries are stored in MongoDB and shared by every instance', { s
 
         assert.deepEqual(await request('DELETE', { all: 'true' }), { deleted: 2 });
         assert.deepEqual((await request('GET')).list, []);
-        assert.equal(second.blacklist.count(), 0);
+        assert.equal(second.blacklist.countByAddress().size, 0);
     });
 
     await t.test('An expired entry is no longer used or listed', async () => {
